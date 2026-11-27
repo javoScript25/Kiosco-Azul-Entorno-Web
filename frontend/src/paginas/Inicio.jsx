@@ -30,6 +30,11 @@ export default function Inicio({ usuario }) {
                 <small className="text-secondary">
                   Desde {formatoFecha(caja.fecha_hora_apertura)} por {caja.usuario}
                 </small>
+                <div className="mt-2">
+                  <span className="btn btn-primary btn-sm" onClick={(e) => { e.preventDefault(); window.location.hash = '#/vender' }}>
+                    Nueva venta →
+                  </span>
+                </div>
               </>
             ) : (
               <>

@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views as v
+from . import vistas_inventario_reportes as ir
 
 app_name = "api"
 urlpatterns = [
@@ -23,4 +24,11 @@ urlpatterns = [
     path("medios-pago/", v.MedioPagoLista.as_view(), name="medios_pago"),
     path("cajas/", v.CajaAbrir.as_view(), name="cajas"),
     path("cajas/actual/", v.CajaActual.as_view(), name="caja_actual"),
+    path("cajas/movimientos/", v.CajaMovimientos.as_view(), name="caja_movimientos"),
+    path("cajas/arqueos/", v.CajaArqueos.as_view(), name="caja_arqueos"),
+    path("ventas/", v.VentaLista.as_view(), name="ventas"),
+    path("inventario/movimientos/", ir.Movimientos.as_view(), name="inventario_movimientos"),
+    path("inventario/recepciones/", ir.Recepciones.as_view(), name="inventario_recepciones"),
+    path("inventario/ajustes/", ir.Ajustes.as_view(), name="inventario_ajustes"),
+    path("reportes/", ir.Reportes.as_view(), name="reportes"),
 ]

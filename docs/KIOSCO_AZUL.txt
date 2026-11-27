@@ -46,6 +46,26 @@ Sprint 4: API REST y frontend en React
 - Las pantallas de Django de la plantilla siguen funcionando mientras se completa
   el frontend; "Tablas del sistema" (/admin/) sigue siendo la consulta de tablas.
 
+MVP para el Coloquio: venta y caja
+
+- Confirmación antes de dar de baja un producto o desactivar una categoría
+  (componente Confirmar.jsx).
+- Vender (#/vender): búsqueda por código de barras o nombre, detalle por unidad
+  o por kilo, pago con uno o más medios, vuelto, cancelación con confirmación y
+  ventas del turno. Endpoint POST/GET /api/ventas/ (usa ventas/services.py).
+- Caja (#/caja): resumen del efectivo esperado, ingresos, gastos y retiros
+  (POST /api/cajas/movimientos/), arqueo parcial y cierre con confirmación
+  (POST /api/cajas/arqueos/) y planilla de cierre del turno.
+- Inventario (#/inventario, solo la Dueña): recepción de mercadería con N.º de
+  factura o remito, ajustes de stock con motivo y lista de movimientos de stock;
+  muestra los productos para reponer. Endpoints /api/inventario/recepciones/,
+  /api/inventario/ajustes/ y /api/inventario/movimientos/.
+- Reportes (#/reportes, solo la Dueña): ventas y ganancia por día, cobros por
+  medio de pago, productos más vendidos, cierres de caja y stock, por período.
+  Cada tabla se descarga para Excel (CSV) y la página se imprime o se guarda
+  como PDF desde el navegador. Endpoint GET /api/reportes/?desde=&hasta=.
+- 6 pruebas nuevas de la API (68 en total).
+
 Correspondencia con el diccionario de datos
 
 - Las tablas se llaman como en el DER (producto, venta, apertura_caja, ...), salvo

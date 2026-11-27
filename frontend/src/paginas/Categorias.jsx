@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
 import Campo from '../componentes/Campo.jsx'
+import Confirmar from '../componentes/Confirmar.jsx'
 
 // HU-03: administrar categorías (la Empleada solo las consulta).
 export default function Categorias({ esAdmin }) {
@@ -9,6 +10,7 @@ export default function Categorias({ esAdmin }) {
   const [editando, setEditando] = useState(null) // id de la categoría en edición
   const [error, setError] = useState(null)
   const [aviso, setAviso] = useState('')
+  const [aDesactivar, setADesactivar] = useState(null)
 
   const cargar = () => api('/categorias/').then(setLista)
   useEffect(() => {
@@ -31,6 +33,7 @@ export default function Categorias({ esAdmin }) {
   }
 
   async function cambiarEstado(c) {
+    setADesactivar(null)
     setAviso('')
     try {
       await api(`/categorias/${c.id_categoria}/`, { metodo: 'PATCH', datos: { activa: !c.activa } })
@@ -67,7 +70,7 @@ export default function Categorias({ esAdmin }) {
                       Editar
                     </button>
                     <button className={'btn btn-sm ' + (c.activa ? 'btn-outline-danger' : 'btn-outline-success')}
-                      onClick={() => cambiarEstado(c)}>
+                      onClick={() => (c.activa ? setADesactivar(c) : cambiarEstado(c))}>
                       {c.activa ? 'Desactivar' : 'Reactivar'}
                     </button>
                   </span>
@@ -76,6 +79,13 @@ export default function Categorias({ esAdmin }) {
             ))}
           </ul>
         </div>
+        <Confirmar abierto={!!aDesactivar} titulo="¿Desactivar esta categoría?" textoBoton="Sí, desactivar"
+          onConfirmar={() => cambiarEstado(aDesactivar)} onCancelar={() => setADesactivar(null)}>
+          <p className="mb-0">
+            <strong>{aDesactivar?.nombre}</strong> dejará de ofrecerse al cargar productos. Si tiene productos activos, el
+            sistema no la desactiva.
+          </p>
+        </Confirmar>
       </div>
       {esAdmin && (
         <div className="col-lg-5">

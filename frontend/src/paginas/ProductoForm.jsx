@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, formatoCantidad, formatoFecha, formatoPesos } from '../api.js'
 import Campo from '../componentes/Campo.jsx'
+import Confirmar from '../componentes/Confirmar.jsx'
 import { ir } from '../navegacion.js'
 
 const VACIO = {
@@ -17,6 +18,7 @@ export default function ProductoForm({ id, esAdmin }) {
   const [historial, setHistorial] = useState([])
   const [error, setError] = useState(null)
   const [ok, setOk] = useState('')
+  const [confirmando, setConfirmando] = useState(false)
 
   useEffect(() => {
     api('/categorias/').then(setCategorias)
@@ -52,9 +54,16 @@ export default function ProductoForm({ id, esAdmin }) {
   }
 
   async function cambiarEstado() {
-    const p = await api(`/productos/${id}/`, { metodo: 'PATCH', datos: { activo: !producto.activo } })
-    setProducto(p)
-    setOk(p.activo ? 'Producto reactivado.' : 'Producto dado de baja: ya no aparece para vender.')
+    setConfirmando(false)
+    setError(null)
+    setOk('')
+    try {
+      const p = await api(`/productos/${id}/`, { metodo: 'PATCH', datos: { activo: !producto.activo } })
+      setProducto(p)
+      setOk(p.activo ? 'Producto reactivado.' : 'Producto dado de baja: ya no aparece para vender.')
+    } catch (err) {
+      setError(err)
+    }
   }
 
   const poner = (campo) => (e) => setDatos({ ...datos, [campo]: e.target.value })
@@ -153,12 +162,17 @@ export default function ProductoForm({ id, esAdmin }) {
             <button className="btn btn-primary">Guardar producto</button>
             {id && (
               <button type="button" className={'btn ' + (producto.activo ? 'btn-outline-danger' : 'btn-outline-success')}
-                onClick={cambiarEstado}>
+                onClick={() => (producto.activo ? setConfirmando(true) : cambiarEstado())}>
                 {producto.activo ? 'Dar de baja' : 'Reactivar'}
               </button>
             )}
           </div>
         </form>
+        <Confirmar abierto={confirmando} titulo="¿Dar de baja este producto?" textoBoton="Sí, dar de baja"
+          onConfirmar={cambiarEstado} onCancelar={() => setConfirmando(false)}>
+          <p className="mb-2"><strong>{producto?.nombre}</strong> ({producto?.codigo_barras}) ya no va a aparecer para vender.</p>
+          <p className="mb-0 text-secondary small">No se borra: sus ventas pasadas siguen en los reportes y se puede reactivar.</p>
+        </Confirmar>
       </div>
       {id && (
         <div className="col-lg-5">

@@ -6,10 +6,10 @@ Las reglas de negocio no se repiten acá: se usan los servicios de cada app.
 
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
-from caja.models import AperturaCaja
+from caja.models import AperturaCaja, ArqueoCaja, MovimientoCaja
 from catalogo.models import Categoria, HistorialPrecio, Producto
 from cuentas.models import Usuario
-from ventas.models import MedioPago
+from ventas.models import DetalleVenta, MedioPago, Pago, Venta
 
 
 # ---------------------------------------------------------------- 1.0 Acceso
@@ -160,3 +160,86 @@ class AperturaCajaSerializer(serializers.ModelSerializer):
 
     def get_efectivo_esperado(self, caja):
         return f"{caja.efectivo_esperado():.2f}"
+
+
+# ---------------------------------------------------------------- 2.0 Registrar venta (HU-07)
+class LineaVentaEntrada(serializers.Serializer):
+    id_producto = serializers.IntegerField()
+    cantidad = serializers.DecimalField(max_digits=10, decimal_places=3)
+
+
+class PagoEntrada(serializers.Serializer):
+    id_medio_pago = serializers.IntegerField()
+    monto = serializers.DecimalField(max_digits=12, decimal_places=2)
+    referencia = serializers.CharField(required=False, allow_blank=True, max_length=100, default="")
+
+
+class VentaEntrada(serializers.Serializer):
+    lineas = LineaVentaEntrada(many=True, allow_empty=False,
+                               error_messages={"empty": "La venta no tiene productos."})
+    pagos = PagoEntrada(many=True, allow_empty=False,
+                        error_messages={"empty": "Indicá con qué paga el cliente."})
+
+
+class DetalleVentaSerializer(serializers.ModelSerializer):
+    """Sin costo_unitario: la Empleada no ve costos (RN-07)."""
+
+    id_producto = serializers.IntegerField(source="producto_id", read_only=True)
+    producto = serializers.CharField(source="producto.nombre", read_only=True)
+    codigo_barras = serializers.CharField(source="producto.codigo_barras", read_only=True)
+    unidad_medida = serializers.CharField(source="producto.unidad_medida", read_only=True)
+    subtotal = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DetalleVenta
+        fields = ("id_detalle_venta", "id_producto", "producto", "codigo_barras", "unidad_medida",
+                  "cantidad", "precio_unitario", "subtotal")
+
+    def get_subtotal(self, d):
+        return f"{d.subtotal:.2f}"
+
+
+class PagoSerializer(serializers.ModelSerializer):
+    medio_pago = serializers.CharField(source="medio_pago.nombre", read_only=True)
+
+    class Meta:
+        model = Pago
+        fields = ("id_pago", "medio_pago", "monto", "referencia", "estado")
+
+
+class VentaSerializer(serializers.ModelSerializer):
+    usuario = serializers.CharField(source="usuario.username", read_only=True)
+    detalles = DetalleVentaSerializer(many=True, read_only=True)
+    pagos = PagoSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Venta
+        fields = ("id_venta", "fecha_hora", "usuario", "total", "estado", "detalles", "pagos")
+
+
+# ---------------------------------------------------------------- 3.0 Caja (HU-09 y HU-10)
+class MovimientoCajaSerializer(serializers.ModelSerializer):
+    usuario = serializers.CharField(source="usuario.username", read_only=True)
+
+    class Meta:
+        model = MovimientoCaja
+        fields = ("id_movimiento_caja", "tipo", "monto", "concepto", "fecha_hora", "usuario")
+        read_only_fields = ("id_movimiento_caja", "fecha_hora", "usuario")
+
+
+class ArqueoEntrada(serializers.Serializer):
+    tipo = serializers.ChoiceField(choices=ArqueoCaja.Tipo.choices)
+    efectivo_contado = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0)
+
+
+class ArqueoSerializer(serializers.ModelSerializer):
+    usuario = serializers.CharField(source="usuario.username", read_only=True)
+    diferencia = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ArqueoCaja
+        fields = ("id_arqueo", "tipo", "efectivo_esperado", "efectivo_contado", "diferencia",
+                  "fecha_hora", "usuario")
+
+    def get_diferencia(self, a):
+        return f"{a.diferencia:.2f}"

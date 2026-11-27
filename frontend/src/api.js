@@ -51,3 +51,18 @@ export const formatoPesos = (v) => pesos.format(Number(v || 0))
 export const formatoCantidad = (v, unidad) => `${numero.format(Number(v || 0))} ${unidad === 'KG' ? 'kg' : 'u.'}`
 export const formatoFecha = (v) =>
   new Date(v).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })
+
+// Descarga una tabla como CSV para abrir en Excel (separador «;» y coma decimal, como usa Excel en Argentina).
+export function descargarCsv(nombre, encabezados, filas) {
+  const celda = (v) => {
+    const t = typeof v === 'number' ? String(v).replace('.', ',') : String(v ?? '')
+    return /[";\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t
+  }
+  const texto = [encabezados, ...filas].map((f) => f.map(celda).join(';')).join('\r\n')
+  const url = URL.createObjectURL(new Blob(['﻿' + texto], { type: 'text/csv;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = nombre + '.csv'
+  a.click()
+  URL.revokeObjectURL(url)
+}

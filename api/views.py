@@ -2,7 +2,7 @@
 
 from django.contrib.auth import authenticate, login, logout
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import Count, F, Q, Sum
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
@@ -13,7 +13,8 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from caja.services import abrir_caja, caja_abierta
+from caja.models import MovimientoCaja
+from caja.services import abrir_caja, arquear, caja_abierta, registrar_movimiento
 from catalogo.models import Categoria, Producto
 from catalogo.services import (
     cambiar_estado_categoria,
@@ -22,7 +23,8 @@ from catalogo.services import (
 )
 from cuentas.models import Usuario
 from cuentas.services import quedaria_sin_administrador
-from ventas.models import MedioPago
+from ventas.models import MedioPago, Pago, Venta
+from ventas.services import registrar_venta
 from . import serializers as s
 from .permisos import EsAdministrador, LecturaOAdministrador
 
@@ -254,7 +256,7 @@ class CajaAbrir(APIView):
         datos = s.AperturaCajaSerializer(data=request.data)
         datos.is_valid(raise_exception=True)
         caja = abrir_caja(usuario=request.user, monto_inicial=datos.validated_data["monto_inicial"])
-        return Response(s.AperturaCajaSerializer(caja).data, status=status.HTTP_201_CREATED)
+        return Response(datos_de_caja(caja), status=status.HTTP_201_CREATED)
 
 
 class CajaActual(APIView):
@@ -264,4 +266,101 @@ class CajaActual(APIView):
         caja = caja_abierta()
         if caja is None:
             return Response({"error": "sin_caja", "mensaje": "No hay una caja abierta."}, status=404)
-        return Response(s.AperturaCajaSerializer(caja).data)
+        return Response(datos_de_caja(caja))
+
+
+def resumen_de_caja(caja):
+    """Lo que muestra la pantalla de caja y la planilla de cierre (HU-10, HU-11)."""
+    ventas = caja.ventas.filter(estado=Venta.Estado.CONFIRMADA)
+    totales = ventas.aggregate(n=Count("pk"), total=Sum("total"))
+    cobros = (
+        Pago.objects.filter(venta__in=ventas)
+        .values("medio_pago__nombre", "estado")
+        .annotate(monto=Sum("monto"))
+        .order_by("medio_pago__nombre", "estado")
+    )
+    mov = {f["tipo"]: f["s"] for f in caja.movimientos.values("tipo").annotate(s=Sum("monto"))}
+    dinero = lambda v: f"{(v or 0):.2f}"
+    return {
+        "cantidad_ventas": totales["n"],
+        "total_vendido": dinero(totales["total"]),
+        "cobros": [
+            {"medio_pago": c["medio_pago__nombre"], "estado": c["estado"], "monto": dinero(c["monto"])}
+            for c in cobros
+        ],
+        "ingresos": dinero(mov.get(MovimientoCaja.Tipo.INGRESO)),
+        "egresos": dinero(mov.get(MovimientoCaja.Tipo.EGRESO)),
+        "retiros": dinero(mov.get(MovimientoCaja.Tipo.RETIRO)),
+    }
+
+
+def datos_de_caja(caja):
+    datos = s.AperturaCajaSerializer(caja).data
+    datos["resumen"] = resumen_de_caja(caja)
+    datos["movimientos"] = s.MovimientoCajaSerializer(caja.movimientos.select_related("usuario"), many=True).data
+    datos["arqueos"] = s.ArqueoSerializer(caja.arqueos.select_related("usuario"), many=True).data
+    return datos
+
+
+class CajaMovimientos(APIView):
+    """POST /api/cajas/movimientos/ {"tipo": "EGRESO", "monto": 5000, "concepto": "..."} (HU-09)."""
+
+    def post(self, request):
+        datos = s.MovimientoCajaSerializer(data=request.data)
+        datos.is_valid(raise_exception=True)
+        mov = registrar_movimiento(usuario=request.user, **datos.validated_data)
+        return Response(s.MovimientoCajaSerializer(mov).data, status=status.HTTP_201_CREATED)
+
+
+class CajaArqueos(APIView):
+    """POST /api/cajas/arqueos/ {"tipo": "PARCIAL" | "CIERRE", "efectivo_contado": 17500} (HU-10).
+
+    El CIERRE deja la caja CERRADA y devuelve la planilla del turno (HU-11).
+    """
+
+    def post(self, request):
+        datos = s.ArqueoEntrada(data=request.data)
+        datos.is_valid(raise_exception=True)
+        arqueo = arquear(usuario=request.user, **datos.validated_data)
+        caja = arqueo.apertura_caja
+        caja.refresh_from_db()
+        return Response({"arqueo": s.ArqueoSerializer(arqueo).data, "caja": datos_de_caja(caja)},
+                        status=status.HTTP_201_CREATED)
+
+
+class VentaLista(APIView):
+    """GET /api/ventas/: ventas de la caja abierta. POST /api/ventas/: registrar una venta (HU-07, HU-08).
+
+    POST {"lineas": [{"id_producto": 1, "cantidad": 2}], "pagos": [{"id_medio_pago": 1, "monto": 5000}]}
+    Venta, detalle, pagos y stock se guardan en una sola transacción; responde la venta y el vuelto.
+    """
+
+    def get(self, request):
+        caja = caja_abierta()
+        if caja is None:
+            return Response([])
+        ventas = (
+            caja.ventas.select_related("usuario")
+            .prefetch_related("detalles__producto", "pagos__medio_pago")
+            .order_by("-fecha_hora", "-pk")[:20]
+        )
+        return Response(s.VentaSerializer(ventas, many=True).data)
+
+    def post(self, request):
+        datos = s.VentaEntrada(data=request.data)
+        datos.is_valid(raise_exception=True)
+        d = datos.validated_data
+        productos = Producto.objects.in_bulk([l["id_producto"] for l in d["lineas"]])
+        medios = MedioPago.objects.filter(activo=True).in_bulk([p["id_medio_pago"] for p in d["pagos"]])
+        try:
+            lineas = [(productos[l["id_producto"]], l["cantidad"]) for l in d["lineas"]]
+        except KeyError:
+            raise ValidationError({"no_field_errors": ["Uno de los productos no existe."]})
+        try:
+            pagos = [(medios[p["id_medio_pago"]], p["monto"], p["referencia"]) for p in d["pagos"]]
+        except KeyError:
+            raise ValidationError({"no_field_errors": ["Uno de los medios de pago no existe o no está activo."]})
+        venta, vuelto = registrar_venta(usuario=request.user, lineas=lineas, pagos=pagos)
+        datos_venta = s.VentaSerializer(venta).data
+        datos_venta["vuelto"] = f"{vuelto:.2f}"
+        return Response(datos_venta, status=status.HTTP_201_CREATED)

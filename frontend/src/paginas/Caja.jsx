@@ -1,24 +1,61 @@
 import { useEffect, useState } from 'react'
 import { api, formatoFecha, formatoPesos } from '../api.js'
 import Campo from '../componentes/Campo.jsx'
+import Confirmar from '../componentes/Confirmar.jsx'
 
-// HU-06: abrir la caja con un monto inicial. Movimientos y arqueo llegan en los sprints 5 y 6.
+// HU-06 abrir caja · HU-09 ingresos, egresos y retiros · HU-10 arqueo y cierre · HU-11 planilla del turno.
+const MEDIOS = { EFECTIVO: 'Efectivo', TRANSFERENCIA: 'Transferencia', DEBITO: 'Débito', CREDITO: 'Crédito', QR: 'QR' }
+const TIPOS = { INGRESO: 'Ingreso', EGRESO: 'Gasto', RETIRO: 'Retiro' }
+
 export default function Caja() {
   const [caja, setCaja] = useState(undefined)
+  const [planilla, setPlanilla] = useState(null) // { arqueo, caja } después del cierre
+  const [error, setError] = useState(null)
+  const [aviso, setAviso] = useState('')
+
+  const cargar = () =>
+    api('/cajas/actual/').then(setCaja).catch((e) => (e.status === 404 ? setCaja(null) : setError(e)))
+  useEffect(() => {
+    cargar()
+  }, [])
+
+  if (caja === undefined) return <p className="text-secondary">Cargando…</p>
+  if (planilla) return <Planilla datos={planilla} onNueva={() => { setPlanilla(null); setCaja(null) }} />
+  if (!caja) return <AbrirCaja onAbierta={setCaja} />
+
+  return (
+    <>
+      <p className="text-uppercase small fw-bold text-primary mb-1">3.0 Caja</p>
+      <h1 className="fw-bold">Caja abierta</h1>
+      {aviso && <div className="alert alert-info py-2">{aviso}</div>}
+      {error && <div className="alert alert-danger py-2">{error.message}</div>}
+
+      <div className="row g-4">
+        <div className="col-lg-6">
+          <Resumen caja={caja} />
+        </div>
+        <div className="col-lg-6">
+          <Movimiento onListo={(m) => { setAviso(`${TIPOS[m.tipo]} de ${formatoPesos(m.monto)} registrado.`); cargar() }} />
+          <Arqueo caja={caja}
+            onParcial={(r) => { setAviso(`Arqueo parcial: diferencia ${formatoPesos(r.arqueo.diferencia)}.`); setCaja(r.caja) }}
+            onCierre={setPlanilla} />
+        </div>
+      </div>
+    </>
+  )
+}
+
+function AbrirCaja({ onAbierta }) {
   const [monto, setMonto] = useState('')
   const [error, setError] = useState(null)
   const [enviando, setEnviando] = useState(false)
-
-  useEffect(() => {
-    api('/cajas/actual/').then(setCaja).catch((e) => (e.status === 404 ? setCaja(null) : setError(e)))
-  }, [])
 
   async function abrir(e) {
     e.preventDefault()
     setEnviando(true)
     setError(null)
     try {
-      setCaja(await api('/cajas/', { metodo: 'POST', datos: { monto_inicial: monto } }))
+      onAbierta(await api('/cajas/', { metodo: 'POST', datos: { monto_inicial: monto } }))
     } catch (err) {
       setError(err)
     } finally {
@@ -26,54 +63,237 @@ export default function Caja() {
     }
   }
 
-  if (caja === undefined) return <p className="text-secondary">Cargando…</p>
-
   return (
     <div style={{ maxWidth: 560 }}>
       <p className="text-uppercase small fw-bold text-primary mb-1">3.0 Caja</p>
-      {caja ? (
+      <h1 className="fw-bold">Abrir caja</h1>
+      <p className="text-secondary">Contá el efectivo con el que empieza el turno y cargalo.</p>
+      <form className="ka-tarjeta p-4" onSubmit={abrir}>
+        {error && !error.campos?.monto_inicial && <div className="alert alert-danger py-2">{error.message}</div>}
+        <Campo etiqueta="Monto inicial ($)" nombre="monto_inicial" type="number" min="0" step="0.01" placeholder="20000"
+          autoFocus value={monto} onChange={(e) => setMonto(e.target.value)} errores={error?.campos} />
+        <button className="btn btn-primary" disabled={monto === '' || enviando}>
+          {enviando ? 'Abriendo…' : 'Abrir caja'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
+const cobroEfectivo = (r) =>
+  r.cobros.filter((c) => c.medio_pago === 'EFECTIVO').reduce((s, c) => s + Number(c.monto), 0)
+
+function Resumen({ caja }) {
+  const r = caja.resumen
+  return (
+    <div className="ka-tarjeta p-4">
+      <dl className="row m-0">
+        <dt className="col-7">Abierta por</dt>
+        <dd className="col-5 text-end">{caja.usuario}</dd>
+        <dt className="col-7">Desde</dt>
+        <dd className="col-5 text-end">{formatoFecha(caja.fecha_hora_apertura)}</dd>
+        <dt className="col-7">Ventas del turno</dt>
+        <dd className="col-5 text-end">{r.cantidad_ventas} · {formatoPesos(r.total_vendido)}</dd>
+      </dl>
+      <hr />
+      <h2 className="h6 fw-bold">Efectivo de la caja</h2>
+      <dl className="row m-0">
+        <dt className="col-7 fw-normal">Monto inicial</dt>
+        <dd className="col-5 text-end">{formatoPesos(caja.monto_inicial)}</dd>
+        <dt className="col-7 fw-normal">+ Cobros en efectivo</dt>
+        <dd className="col-5 text-end">{formatoPesos(cobroEfectivo(r))}</dd>
+        <dt className="col-7 fw-normal">+ Ingresos</dt>
+        <dd className="col-5 text-end">{formatoPesos(r.ingresos)}</dd>
+        <dt className="col-7 fw-normal">− Gastos</dt>
+        <dd className="col-5 text-end">{formatoPesos(r.egresos)}</dd>
+        <dt className="col-7 fw-normal">− Retiros</dt>
+        <dd className="col-5 text-end">{formatoPesos(r.retiros)}</dd>
+        <dt className="col-7 border-top pt-2">Efectivo esperado</dt>
+        <dd className="col-5 text-end border-top pt-2 fs-5 fw-bold">{formatoPesos(caja.efectivo_esperado)}</dd>
+      </dl>
+      <hr />
+      <h2 className="h6 fw-bold">Otros medios de pago</h2>
+      <Cobros resumen={r} sinEfectivo />
+      {caja.movimientos.length > 0 && (
         <>
-          <h1 className="fw-bold">Caja abierta</h1>
-          <div className="ka-tarjeta p-4 mt-3">
-            <dl className="row m-0">
-              <dt className="col-6">Abierta por</dt>
-              <dd className="col-6">{caja.usuario}</dd>
-              <dt className="col-6">Desde</dt>
-              <dd className="col-6">{formatoFecha(caja.fecha_hora_apertura)}</dd>
-              <dt className="col-6">Monto inicial</dt>
-              <dd className="col-6">{formatoPesos(caja.monto_inicial)}</dd>
-              <dt className="col-6">Efectivo esperado</dt>
-              <dd className="col-6 fw-bold">{formatoPesos(caja.efectivo_esperado)}</dd>
-            </dl>
-          </div>
-          <p className="text-secondary small mt-3">
-            Los ingresos, egresos, arqueos y el cierre de caja se suman en los próximos sprints.
-          </p>
-        </>
-      ) : (
-        <>
-          <h1 className="fw-bold">Abrir caja</h1>
-          <p className="text-secondary">Contá el efectivo con el que empieza el turno y cargalo.</p>
-          <form className="ka-tarjeta p-4" onSubmit={abrir}>
-            {error && !error.campos?.monto_inicial && <div className="alert alert-danger py-2">{error.message}</div>}
-            <Campo
-              etiqueta="Monto inicial ($)"
-              nombre="monto_inicial"
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="20000"
-              autoFocus
-              value={monto}
-              onChange={(e) => setMonto(e.target.value)}
-              errores={error?.campos}
-            />
-            <button className="btn btn-primary" disabled={monto === '' || enviando}>
-              {enviando ? 'Abriendo…' : 'Abrir caja'}
-            </button>
-          </form>
+          <hr />
+          <h2 className="h6 fw-bold">Movimientos</h2>
+          <ul className="list-unstyled small m-0">
+            {caja.movimientos.map((m) => (
+              <li key={m.id_movimiento_caja} className="d-flex justify-content-between gap-2">
+                <span>{TIPOS[m.tipo]} · {m.concepto} <span className="text-secondary">({m.usuario})</span></span>
+                <span className="text-nowrap">{m.tipo === 'INGRESO' ? '+' : '−'} {formatoPesos(m.monto)}</span>
+              </li>
+            ))}
+          </ul>
         </>
       )}
+    </div>
+  )
+}
+
+function Cobros({ resumen, sinEfectivo }) {
+  const filas = resumen.cobros.filter((c) => !(sinEfectivo && c.medio_pago === 'EFECTIVO'))
+  if (filas.length === 0) return <p className="small text-secondary m-0">Sin cobros con estos medios.</p>
+  return (
+    <ul className="list-unstyled small m-0">
+      {filas.map((c) => (
+        <li key={c.medio_pago + c.estado} className="d-flex justify-content-between">
+          <span>
+            {MEDIOS[c.medio_pago] ?? c.medio_pago}
+            {c.estado !== 'CONFIRMADO' && <span className="badge text-bg-warning ms-2">{c.estado.toLowerCase()}</span>}
+          </span>
+          <span>{formatoPesos(c.monto)}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Movimiento({ onListo }) {
+  const [form, setForm] = useState({ tipo: 'EGRESO', monto: '', concepto: '' })
+  const [error, setError] = useState(null)
+
+  async function guardar(e) {
+    e.preventDefault()
+    setError(null)
+    try {
+      onListo(await api('/cajas/movimientos/', { metodo: 'POST', datos: form }))
+      setForm({ tipo: form.tipo, monto: '', concepto: '' })
+    } catch (err) {
+      setError(err)
+    }
+  }
+
+  const poner = (k) => (e) => setForm({ ...form, [k]: e.target.value })
+  return (
+    <form className="ka-tarjeta p-4 mb-4" onSubmit={guardar}>
+      <h2 className="h5 fw-bold">Ingreso, gasto o retiro</h2>
+      {error && !Object.keys(error.campos).length && <div className="alert alert-danger py-2">{error.message}</div>}
+      <div className="row g-2">
+        <div className="col-sm-5">
+          <Campo etiqueta="Tipo" nombre="tipo" value={form.tipo} onChange={poner('tipo')} errores={error?.campos}>
+            <option value="EGRESO">Gasto</option>
+            <option value="RETIRO">Retiro de efectivo</option>
+            <option value="INGRESO">Ingreso de efectivo</option>
+          </Campo>
+        </div>
+        <div className="col-sm-7">
+          <Campo etiqueta="Monto ($)" nombre="monto" type="number" min="0" step="0.01" value={form.monto}
+            onChange={poner('monto')} errores={error?.campos} />
+        </div>
+      </div>
+      <Campo etiqueta="Concepto" nombre="concepto" placeholder="Ej.: pago al preventista de bebidas" value={form.concepto}
+        onChange={poner('concepto')} errores={error?.campos} />
+      <button className="btn btn-outline-primary" disabled={!form.monto}>Registrar</button>
+    </form>
+  )
+}
+
+function Arqueo({ caja, onParcial, onCierre }) {
+  const [contado, setContado] = useState('')
+  const [error, setError] = useState(null)
+  const [confirmando, setConfirmando] = useState(false)
+  const diferencia = contado === '' ? null : Number(contado) - Number(caja.efectivo_esperado)
+
+  async function arquear(tipo) {
+    setConfirmando(false)
+    setError(null)
+    try {
+      const r = await api('/cajas/arqueos/', { metodo: 'POST', datos: { tipo, efectivo_contado: contado } })
+      setContado('')
+      if (tipo === 'CIERRE') onCierre(r)
+      else onParcial(r)
+    } catch (err) {
+      setError(err)
+    }
+  }
+
+  return (
+    <div className="ka-tarjeta p-4">
+      <h2 className="h5 fw-bold">Arqueo y cierre</h2>
+      <p className="small text-secondary">
+        Contá el efectivo que hay en la caja. El arqueo parcial es solo un control; el cierre termina el turno.
+      </p>
+      {error && <div className="alert alert-danger py-2">{error.message}</div>}
+      <Campo etiqueta="Efectivo contado ($)" nombre="efectivo_contado" type="number" min="0" step="0.01" value={contado}
+        onChange={(e) => setContado(e.target.value)} errores={error?.campos} />
+      {diferencia !== null && (
+        <p className={'fw-semibold ' + (diferencia === 0 ? 'text-success' : 'text-danger')}>
+          {diferencia === 0
+            ? 'La caja coincide.'
+            : `Diferencia: ${formatoPesos(diferencia)} (${diferencia > 0 ? 'sobrante' : 'faltante'})`}
+        </p>
+      )}
+      <div className="d-flex gap-2 flex-wrap">
+        <button className="btn btn-outline-primary" disabled={contado === ''} onClick={() => arquear('PARCIAL')}>
+          Arqueo parcial
+        </button>
+        <button className="btn btn-primary" disabled={contado === ''} onClick={() => setConfirmando(true)}>
+          Cerrar caja
+        </button>
+      </div>
+      {caja.arqueos.length > 0 && (
+        <ul className="list-unstyled small mt-3 mb-0">
+          {caja.arqueos.map((a) => (
+            <li key={a.id_arqueo}>
+              {formatoFecha(a.fecha_hora)} · arqueo {a.tipo.toLowerCase()} de {a.usuario}: diferencia{' '}
+              {formatoPesos(a.diferencia)}
+            </li>
+          ))}
+        </ul>
+      )}
+      <Confirmar abierto={confirmando} titulo="¿Cerrar la caja?" textoBoton="Sí, cerrar la caja" peligro={false}
+        onConfirmar={() => arquear('CIERRE')} onCancelar={() => setConfirmando(false)}>
+        <p className="mb-2">
+          Efectivo contado: <strong>{formatoPesos(contado)}</strong> · esperado: {formatoPesos(caja.efectivo_esperado)}.
+        </p>
+        <p className="mb-0 text-secondary small">Después del cierre no se pueden registrar más ventas en este turno.</p>
+      </Confirmar>
+    </div>
+  )
+}
+
+function Planilla({ datos, onNueva }) {
+  const { arqueo, caja } = datos
+  const r = caja.resumen
+  const dif = Number(arqueo.diferencia)
+  return (
+    <div style={{ maxWidth: 640 }}>
+      <p className="text-uppercase small fw-bold text-primary mb-1">3.0 Caja</p>
+      <h1 className="fw-bold">Planilla de cierre</h1>
+      <div className="ka-tarjeta p-4">
+        <p className="text-secondary">
+          Caja N.º {caja.id_apertura_caja} · abierta {formatoFecha(caja.fecha_hora_apertura)} por {caja.usuario} · cerrada{' '}
+          {formatoFecha(arqueo.fecha_hora)} por {arqueo.usuario}
+        </p>
+        <dl className="row">
+          <dt className="col-7">Ventas</dt>
+          <dd className="col-5 text-end">{r.cantidad_ventas} · {formatoPesos(r.total_vendido)}</dd>
+          <dt className="col-7 fw-normal">Monto inicial</dt>
+          <dd className="col-5 text-end">{formatoPesos(caja.monto_inicial)}</dd>
+          <dt className="col-7 fw-normal">Ingresos</dt>
+          <dd className="col-5 text-end">{formatoPesos(r.ingresos)}</dd>
+          <dt className="col-7 fw-normal">Gastos</dt>
+          <dd className="col-5 text-end">{formatoPesos(r.egresos)}</dd>
+          <dt className="col-7 fw-normal">Retiros</dt>
+          <dd className="col-5 text-end">{formatoPesos(r.retiros)}</dd>
+          <dt className="col-7 border-top pt-2">Efectivo esperado</dt>
+          <dd className="col-5 text-end border-top pt-2">{formatoPesos(arqueo.efectivo_esperado)}</dd>
+          <dt className="col-7">Efectivo contado</dt>
+          <dd className="col-5 text-end">{formatoPesos(arqueo.efectivo_contado)}</dd>
+          <dt className="col-7">Diferencia</dt>
+          <dd className={'col-5 text-end fs-5 fw-bold ' + (dif === 0 ? 'text-success' : 'text-danger')}>
+            {formatoPesos(dif)}
+          </dd>
+        </dl>
+        <h2 className="h6 fw-bold">Cobros por medio de pago</h2>
+        <Cobros resumen={r} />
+      </div>
+      <div className="d-flex gap-2 mt-3 flex-wrap">
+        <button className="btn btn-outline-primary" onClick={() => window.print()}>Imprimir planilla</button>
+        <button className="btn btn-primary" onClick={onNueva}>Abrir la caja del próximo turno</button>
+      </div>
     </div>
   )
 }

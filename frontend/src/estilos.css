@@ -32,3 +32,14 @@ body { background: var(--ka-fondo); }
 .ka-login { min-height: 100vh; background: linear-gradient(135deg, var(--ka-marino), var(--ka-celeste)); }
 .table td, .table th { vertical-align: middle; }
 .cursor { cursor: pointer; }
+.ka-barrita { height: 8px; border-radius: 4px; background: var(--ka-celeste); min-width: 2px; }
+.ka-pestanas .nav-link { color: var(--ka-marino); }
+.ka-pestanas .nav-link.active { font-weight: 650; }
+
+/* Imprimir o guardar como PDF (reportes y planilla de cierre) */
+@media print {
+  .ka-barra, .no-imprimir { display: none !important; }
+  body { background: #fff; }
+  .ka-tarjeta { border-color: #bbb; break-inside: avoid; }
+  main.container { max-width: 100%; padding: 0 !important; }
+}

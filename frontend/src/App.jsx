@@ -7,6 +7,9 @@ import ProductoForm from './paginas/ProductoForm.jsx'
 import Categorias from './paginas/Categorias.jsx'
 import Usuarios from './paginas/Usuarios.jsx'
 import Caja from './paginas/Caja.jsx'
+import Venta from './paginas/Venta.jsx'
+import Inventario from './paginas/Inventario.jsx'
+import Reportes from './paginas/Reportes.jsx'
 import { ir } from './navegacion.js'
 
 // Navegación simple por "#/ruta": no necesita configurar nada en el servidor.
@@ -23,9 +26,12 @@ function useRuta() {
 
 const MENU = [
   { ruta: '/', texto: 'Inicio' },
+  { ruta: '/vender', texto: 'Vender' },
   { ruta: '/caja', texto: 'Caja' },
   { ruta: '/productos', texto: 'Productos y stock' },
+  { ruta: '/inventario', texto: 'Inventario', soloAdministrador: true },
   { ruta: '/categorias', texto: 'Categorías' },
+  { ruta: '/reportes', texto: 'Reportes', soloAdministrador: true },
   { ruta: '/usuarios', texto: 'Usuarios', soloAdministrador: true },
 ]
 
@@ -59,12 +65,15 @@ export default function App() {
   const seccion = '/' + (ruta.split('/')[1] || '')
   let pagina
   if (ruta === '/') pagina = <Inicio usuario={usuario} />
+  else if (ruta === '/vender') pagina = <Venta />
   else if (ruta === '/caja') pagina = <Caja />
   else if (ruta === '/productos') pagina = <Productos esAdmin={esAdmin} />
   else if (ruta === '/productos/nuevo') pagina = <ProductoForm esAdmin={esAdmin} />
   else if (ruta.startsWith('/productos/')) pagina = <ProductoForm id={ruta.split('/')[2]} esAdmin={esAdmin} />
   else if (ruta === '/categorias') pagina = <Categorias esAdmin={esAdmin} />
   else if (ruta === '/usuarios' && esAdmin) pagina = <Usuarios yo={usuario} />
+  else if (ruta === '/inventario' && esAdmin) pagina = <Inventario />
+  else if (ruta === '/reportes' && esAdmin) pagina = <Reportes />
   else pagina = <div className="alert alert-warning">La página no existe o no tenés permiso para verla.</div>
 
   return (

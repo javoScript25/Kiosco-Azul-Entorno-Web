@@ -189,3 +189,142 @@ class ApiTests(APITestCase):
             self.client.post("/api/auth/login/", {"nombre_usuario": "empleada", "password": "mal"}, format="json")
         r = self.client.post("/api/auth/login/", {"nombre_usuario": "empleada", "password": CLAVE}, format="json")
         self.assertEqual((r.status_code, r.json()["error"]), (403, "bloqueado"))
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class VentaYCajaApiTests(APITestCase):
+    """HU-07 a HU-11 por la API: registrar una venta, movimientos, arqueo y cierre de caja."""
+
+    def setUp(self):
+        self.duena = Usuario.objects.create_superuser("duena", "duena@example.test", CLAVE)
+        self.empleada = Usuario.objects.create_user(
+            "empleada", "e@example.test", CLAVE, estado="aprobado", is_active=True
+        )
+        cat = Categoria.objects.create(nombre="Almacén")
+        comun = dict(categoria=cat, creado_por=self.duena, actualizado_por=self.duena)
+        self.yerba = Producto.objects.create(codigo_barras="KA-013", nombre="Yerba mate 1 kg", precio_costo=3200,
+                                             precio_venta=4500, cantidad_actual=10, **comun)
+        self.queso = Producto.objects.create(codigo_barras="KA-012", nombre="Queso cremoso", unidad_medida="KG",
+                                             precio_costo=6000, precio_venta=9500, cantidad_actual=3, **comun)
+        self.efectivo = MedioPago.objects.create(nombre="EFECTIVO")
+        self.transferencia = MedioPago.objects.create(nombre="TRANSFERENCIA")
+        self.client.force_authenticate(self.empleada)
+
+    def abrir(self, monto=20000):
+        return self.client.post("/api/cajas/", {"monto_inicial": monto}, format="json")
+
+    def vender(self, lineas, pagos):
+        return self.client.post("/api/ventas/", {"lineas": lineas, "pagos": pagos}, format="json")
+
+    def test_hu07_venta_con_vuelto_y_pago_mixto(self):
+        self.abrir()
+        r = self.vender(
+            [{"id_producto": self.yerba.pk, "cantidad": 2}, {"id_producto": self.queso.pk, "cantidad": "0.5"}],
+            [{"id_medio_pago": self.transferencia.pk, "monto": 5000, "referencia": "op 123"},
+             {"id_medio_pago": self.efectivo.pk, "monto": 10000}],
+        )
+        self.assertEqual(r.status_code, 201, r.content)
+        v = r.json()
+        self.assertEqual(v["total"], "13750.00")          # 2 × 4500 + 0,5 × 9500
+        self.assertEqual(v["vuelto"], "1250.00")           # 10000 − (13750 − 5000)
+        self.assertNotIn("costo_unitario", v["detalles"][0])
+        self.assertEqual({p["medio_pago"]: p["estado"] for p in v["pagos"]},
+                         {"TRANSFERENCIA": "PENDIENTE", "EFECTIVO": "CONFIRMADO"})
+        self.yerba.refresh_from_db()
+        self.assertEqual(self.yerba.cantidad_actual, Decimal("8"))
+        self.assertEqual(len(self.client.get("/api/ventas/").json()), 1)
+
+    def test_hu07_errores_de_venta(self):
+        linea = [{"id_producto": self.yerba.pk, "cantidad": 1}]
+        pago = [{"id_medio_pago": self.efectivo.pk, "monto": 4500}]
+        r = self.vender(linea, pago)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("caja abierta", r.json()["mensaje"])
+        self.abrir()
+        self.assertIn("no cubren", self.vender(linea, [{"id_medio_pago": self.efectivo.pk, "monto": 100}]).json()["mensaje"])
+        self.assertIn("stock suficiente", self.vender([{"id_producto": self.yerba.pk, "cantidad": 11}], pago).json()["mensaje"])
+        self.assertIn("entera", self.vender([{"id_producto": self.yerba.pk, "cantidad": "1.5"}], pago).json()["mensaje"])
+        self.assertEqual(self.vender([], pago).status_code, 400)
+        self.yerba.refresh_from_db()
+        self.assertEqual(self.yerba.cantidad_actual, Decimal("10"))
+
+    def test_hu09_hu10_movimiento_arqueo_y_cierre(self):
+        self.abrir(20000)
+        self.vender([{"id_producto": self.yerba.pk, "cantidad": 1}], [{"id_medio_pago": self.efectivo.pk, "monto": 5000}])
+        r = self.client.post("/api/cajas/movimientos/", {"tipo": "EGRESO", "monto": 6500,
+                                                         "concepto": "Pago a preventista"}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(self.client.post("/api/cajas/movimientos/", {"tipo": "EGRESO", "monto": 10,
+                                                                     "concepto": ""}, format="json").status_code, 400)
+        caja = self.client.get("/api/cajas/actual/").json()
+        self.assertEqual(caja["efectivo_esperado"], "18000.00")   # 20000 + 4500 − 6500
+        self.assertEqual(caja["resumen"]["cantidad_ventas"], 1)
+        r = self.client.post("/api/cajas/arqueos/", {"tipo": "PARCIAL", "efectivo_contado": 18000}, format="json")
+        self.assertEqual(r.json()["arqueo"]["diferencia"], "0.00")
+        r = self.client.post("/api/cajas/arqueos/", {"tipo": "CIERRE", "efectivo_contado": 17500}, format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.json()["arqueo"]["diferencia"], "-500.00")
+        self.assertEqual(r.json()["caja"]["estado"], "CERRADA")
+        self.assertEqual(self.client.get("/api/cajas/actual/").status_code, 404)
+        self.assertEqual(AperturaCaja.objects.get().estado, "CERRADA")
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class InventarioYReportesApiTests(APITestCase):
+    """HU-11 a HU-13 (inventario) y HU-15 (reportes): solo la Dueña."""
+
+    def setUp(self):
+        self.duena = Usuario.objects.create_superuser("duena", "duena@example.test", CLAVE)
+        self.empleada = Usuario.objects.create_user(
+            "empleada", "e@example.test", CLAVE, estado="aprobado", is_active=True
+        )
+        cat = Categoria.objects.create(nombre="Almacén")
+        comun = dict(categoria=cat, creado_por=self.duena, actualizado_por=self.duena)
+        self.yerba = Producto.objects.create(codigo_barras="KA-013", nombre="Yerba mate 1 kg", precio_costo=3200,
+                                             precio_venta=4500, cantidad_actual=2, stock_minimo=5, **comun)
+        self.efectivo = MedioPago.objects.create(nombre="EFECTIVO")
+        self.client.force_authenticate(self.duena)
+
+    def test_hu11_recepcion_suma_stock_y_deja_movimiento(self):
+        r = self.client.post("/api/inventario/recepciones/", {
+            "nro_comprobante": "0001-00012345",
+            "lineas": [{"id_producto": self.yerba.pk, "cantidad": 12, "costo_unitario": 3200}],
+        }, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.yerba.refresh_from_db()
+        self.assertEqual(self.yerba.cantidad_actual, Decimal("14"))
+        mov = self.client.get("/api/inventario/movimientos/").json()[0]
+        self.assertEqual((mov["tipo"], mov["cantidad"]), ("ENTRADA", "12.000"))
+        self.assertIn("0001-00012345", mov["origen"])
+        self.assertEqual(self.client.get("/api/inventario/recepciones/").json()[0]["total"], "38400.00")
+        vacia = self.client.post("/api/inventario/recepciones/", {"lineas": []}, format="json")
+        self.assertEqual(vacia.status_code, 400)
+
+    def test_hu12_ajuste_con_motivo_y_sin_stock_negativo(self):
+        r = self.client.post("/api/inventario/ajustes/", {"id_producto": self.yerba.pk, "tipo": "AJUSTE_NEGATIVO",
+                                                         "motivo": "ROTURA", "cantidad": 1}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["cantidad"], "-1.000")
+        r = self.client.post("/api/inventario/ajustes/", {"id_producto": self.yerba.pk, "tipo": "AJUSTE_NEGATIVO",
+                                                         "motivo": "ROTURA", "cantidad": 5}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("negativo", r.json()["mensaje"])
+        self.yerba.refresh_from_db()
+        self.assertEqual(self.yerba.cantidad_actual, Decimal("1"))
+
+    def test_hu15_reporte_de_ventas_y_ganancia(self):
+        self.client.force_authenticate(self.empleada)
+        self.client.post("/api/cajas/", {"monto_inicial": 20000}, format="json")
+        r = self.client.post("/api/ventas/", {"lineas": [{"id_producto": self.yerba.pk, "cantidad": 2}],
+                                              "pagos": [{"id_medio_pago": self.efectivo.pk, "monto": 9000}]}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(self.client.get("/api/reportes/").status_code, 403)
+        self.assertEqual(self.client.get("/api/inventario/movimientos/").status_code, 403)
+        self.client.force_authenticate(self.duena)
+        rep = self.client.get("/api/reportes/").json()
+        self.assertEqual(rep["resumen"], {"ventas": 1, "total": "9000.00", "costo": "6400.00",
+                                          "ganancia": "2600.00", "margen": "28.9"})
+        self.assertEqual(rep["mas_vendidos"][0]["producto"], "Yerba mate 1 kg")
+        self.assertEqual(rep["por_medio"], [{"medio_pago": "EFECTIVO", "monto": "9000.00"}])
+        self.assertTrue(rep["stock"][0]["alerta"])
+        self.assertEqual(self.client.get("/api/reportes/?desde=2026-12-01&hasta=2026-11-01").status_code, 400)
