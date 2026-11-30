@@ -6,6 +6,7 @@ from django.shortcuts import render
 from caja.services import caja_abierta
 from catalogo.models import Categoria, Producto
 from cuentas.models import Usuario
+from reportes.panel import panel_de_inicio
 
 
 @login_required
@@ -28,6 +29,8 @@ def home(request):
                 if request.user.es_administrador
                 else None
             ),
+            # Gráficos con plata: solo la Dueña (igual que Reportes).
+            "panel": panel_de_inicio() if request.user.es_administrador else None,
         },
     )
 

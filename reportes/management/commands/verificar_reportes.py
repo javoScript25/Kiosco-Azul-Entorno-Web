@@ -1,7 +1,7 @@
 """Carga datos de ejemplo para ver los reportes y sus gráficos.
 
-    python manage.py cargar_datos_demo            -> crea los datos
-    python manage.py cargar_datos_demo --borrar   -> los elimina (solo los de ejemplo)
+    python manage.py verificar_reportes            -> crea los datos
+    python manage.py verificar_reportes --borrar   -> los elimina (solo los de ejemplo)
 
 Todo lo que crea queda marcado ("DEMO-" en el código de barras, "[DEMO]" en
 concepto/observación), así que --borrar no toca tus datos reales.
@@ -19,7 +19,7 @@ from reportes import modelos as m
 
 MARCA = "[DEMO]"
 PREFIJO = "DEMO-"
-DIAS = 14
+DIAS = 62  # dos meses: alcanza para "Este mes" y para compararlo con el anterior
 
 # (categoría, nombre, costo, venta, unidad, stock actual, stock mínimo)
 PRODUCTOS = [
@@ -53,7 +53,7 @@ class Command(BaseCommand):
         if opciones["borrar"]:
             return self._borrar()
         if m.Producto.objects.filter(codigo_barras__startswith=PREFIJO).exists():
-            raise CommandError("Ya hay datos de ejemplo. Borralos primero con: python manage.py cargar_datos_demo --borrar")
+            raise CommandError("Ya hay datos de ejemplo. Borralos primero con: python manage.py verificar_reportes --borrar")
         usuario = get_user_model().objects.filter(is_active=True).order_by("-is_superuser", "pk").first()
         if usuario is None:
             raise CommandError("No hay ningún usuario. Creá uno con createsuperuser.")
@@ -84,7 +84,7 @@ class Command(BaseCommand):
             turno = m.AperturaCaja.objects.create(
                 usuario=usuario, fecha_hora_apertura=_a(dia, 8), monto_inicial=D(20000), estado="CERRADA")
             efectivo = D(0)
-            for _ in range(azar.randint(2, 5) + (3 if dia in (0, 1, 7) else 0)):
+            for _ in range(azar.randint(2, 5) + (3 if dia % 7 in (0, 1) else 0)):
                 momento = _a(dia, azar.randint(9, 20), azar.randint(0, 59))
                 venta = m.Venta.objects.create(
                     usuario=usuario, apertura_caja=turno, fecha_hora=momento, total=0, estado="CONFIRMADA")
@@ -127,7 +127,7 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(
             f"Listo: {len(productos)} productos, {DIAS} turnos de caja, {ventas} ventas y {len(ajustes)} ajustes de stock de ejemplo."))
-        self.stdout.write("Para borrarlos: python manage.py cargar_datos_demo --borrar")
+        self.stdout.write("Para borrarlos: python manage.py verificar_reportes --borrar")
 
     # ------------------------------------------------------------------
     def _borrar(self):
@@ -148,4 +148,4 @@ class Command(BaseCommand):
         n_prod = prod.count()
         prod.delete()
         m.Categoria.objects.filter(nombre__startswith="Demo ", producto__isnull=True).delete()
-        self.stdout.write(self.style.SUCCESS(f"Borrados: {n_prod} productos y {n_ventas} ventas de ejemplo (y su caja y stock)."))
+        self.stdout.write(self.style.SUCCESS(f"Borrados: {n_prod} productos y {n_ventas} ventas de ejemplo (y su caja y stock)."))

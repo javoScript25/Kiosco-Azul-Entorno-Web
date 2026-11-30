@@ -2,16 +2,16 @@ import { useEffect, useRef } from 'react'
 
 // Ventana de confirmación antes de una acción que cambia datos (dar de baja, cerrar la caja...).
 // Uso: <Confirmar abierto={…} titulo="…" onConfirmar={…} onCancelar={…}>texto</Confirmar>
-export default function Confirmar({ abierto, titulo, textoBoton = 'Confirmar', peligro = true, onConfirmar, onCancelar, children }) {
+export default function Confirmar({ abierto, titulo, textoBoton = 'Confirmar', peligro = true, enfocarCancelar = true, onConfirmar, onCancelar, children }) {
   const cancelar = useRef(null)
 
   useEffect(() => {
     if (!abierto) return
-    cancelar.current?.focus()
+    if (enfocarCancelar) cancelar.current?.focus()
     const tecla = (e) => e.key === 'Escape' && onCancelar()
     window.addEventListener('keydown', tecla)
     return () => window.removeEventListener('keydown', tecla)
-  }, [abierto, onCancelar])
+  }, [abierto, onCancelar, enfocarCancelar])
 
   if (!abierto) return null
   return (

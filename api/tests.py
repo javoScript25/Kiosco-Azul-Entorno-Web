@@ -162,6 +162,7 @@ class ApiTests(APITestCase):
     # ---------------------------------------------------------------- HU-06
     def test_hu06_abrir_caja(self):
         self.client.force_authenticate(self.empleada)
+        self.client.post("/api/cajas/verificar/", {"password": CLAVE}, format="json")
         r = self.client.get("/api/cajas/actual/")
         self.assertEqual((r.status_code, r.json()["error"]), (404, "sin_caja"))
         r = self.client.post("/api/cajas/", {"monto_inicial": "20000"}, format="json")
@@ -175,6 +176,7 @@ class ApiTests(APITestCase):
 
     def test_hu06_monto_invalido(self):
         self.client.force_authenticate(self.empleada)
+        self.client.post("/api/cajas/verificar/", {"password": CLAVE}, format="json")
         for monto in ("-1", "abc", ""):
             r = self.client.post("/api/cajas/", {"monto_inicial": monto}, format="json")
             self.assertEqual(r.status_code, 400)
@@ -211,6 +213,7 @@ class VentaYCajaApiTests(APITestCase):
         self.client.force_authenticate(self.empleada)
 
     def abrir(self, monto=20000):
+        self.client.post("/api/cajas/verificar/", {"password": CLAVE}, format="json")
         return self.client.post("/api/cajas/", {"monto_inicial": monto}, format="json")
 
     def vender(self, lineas, pagos):
@@ -248,6 +251,37 @@ class VentaYCajaApiTests(APITestCase):
         self.yerba.refresh_from_db()
         self.assertEqual(self.yerba.cantidad_actual, Decimal("10"))
 
+    def test_hu07_suspender_retomar_y_cancelar(self):
+        self.abrir()
+        linea = [{"id_producto": self.yerba.pk, "cantidad": 2}]
+        r = self.client.post("/api/ventas/", {"lineas": linea, "suspender": True}, format="json")
+        self.assertEqual((r.status_code, r.json()["estado"], r.json()["total"]), (201, "SUSPENDIDA", "9000.00"))
+        id_v = r.json()["id_venta"]
+        # Suspendida: no descuenta stock, no cobra, no aparece en las ventas del turno ni en la caja.
+        self.yerba.refresh_from_db()
+        self.assertEqual(self.yerba.cantidad_actual, Decimal("10"))
+        self.assertEqual(self.client.get("/api/ventas/").json(), [])
+        self.assertEqual(self.client.get("/api/cajas/actual/").json()["resumen"]["cantidad_ventas"], 0)
+        self.assertEqual([v["id_venta"] for v in self.client.get("/api/ventas/suspendidas/").json()], [id_v])
+        # Se retoma (el cliente agrega otra yerba) y se confirma con el mismo número.
+        r = self.vender([{"id_producto": self.yerba.pk, "cantidad": 3}], [{"id_medio_pago": self.efectivo.pk, "monto": 13500}])
+        self.assertEqual(r.status_code, 201)  # venta normal, aparte
+        r = self.client.post("/api/ventas/", {"lineas": [{"id_producto": self.yerba.pk, "cantidad": 3}],
+                                              "pagos": [{"id_medio_pago": self.efectivo.pk, "monto": 13500}],
+                                              "id_suspendida": id_v}, format="json")
+        self.assertEqual((r.status_code, r.json()["id_venta"], r.json()["estado"]), (201, id_v, "CONFIRMADA"))
+        self.yerba.refresh_from_db()
+        self.assertEqual(self.yerba.cantidad_actual, Decimal("4"))
+        self.assertEqual(self.client.get("/api/ventas/suspendidas/").json(), [])
+        # Una confirmada no se puede retomar ni cancelar como suspendida.
+        r = self.client.patch(f"/api/ventas/{id_v}/", {"estado": "CANCELADA"}, format="json")
+        self.assertIn("no está suspendida", r.json()["mensaje"])
+        # Otra suspendida que el cliente no se lleva: se cancela y queda registrada.
+        otra = self.client.post("/api/ventas/", {"lineas": linea, "suspender": True}, format="json").json()["id_venta"]
+        r = self.client.patch(f"/api/ventas/{otra}/", {"estado": "CANCELADA"}, format="json")
+        self.assertEqual(r.json()["estado"], "CANCELADA")
+        self.assertEqual(self.client.get("/api/ventas/suspendidas/").json(), [])
+
     def test_hu09_hu10_movimiento_arqueo_y_cierre(self):
         self.abrir(20000)
         self.vender([{"id_producto": self.yerba.pk, "cantidad": 1}], [{"id_medio_pago": self.efectivo.pk, "monto": 5000}])
@@ -261,12 +295,72 @@ class VentaYCajaApiTests(APITestCase):
         self.assertEqual(caja["resumen"]["cantidad_ventas"], 1)
         r = self.client.post("/api/cajas/arqueos/", {"tipo": "PARCIAL", "efectivo_contado": 18000}, format="json")
         self.assertEqual(r.json()["arqueo"]["diferencia"], "0.00")
-        r = self.client.post("/api/cajas/arqueos/", {"tipo": "CIERRE", "efectivo_contado": 17500}, format="json")
+        r = self.client.post("/api/cajas/arqueos/", {"tipo": "CIERRE", "efectivo_contado": 17500,
+                                                     "password": CLAVE}, format="json")
         self.assertEqual(r.status_code, 201)
         self.assertEqual(r.json()["arqueo"]["diferencia"], "-500.00")
         self.assertEqual(r.json()["caja"]["estado"], "CERRADA")
         self.assertEqual(self.client.get("/api/cajas/actual/").status_code, 404)
         self.assertEqual(AperturaCaja.objects.get().estado, "CERRADA")
+        # Después del cierre hay que volver a poner la contraseña para entrar a la caja.
+        self.assertFalse(self.client.get("/api/cajas/verificar/").json()["verificada"])
+        self.assertEqual(self.client.post("/api/cajas/", {"monto_inicial": 1}, format="json").status_code, 403)
+
+    def test_contrasena_al_entrar_y_al_cerrar_la_caja(self):
+        # Sin la contraseña no se puede abrir ni operar la caja.
+        r = self.client.post("/api/cajas/", {"monto_inicial": 20000}, format="json")
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("contraseña", r.json()["mensaje"])
+        r = self.client.post("/api/cajas/verificar/", {"password": "otra"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("password", r.json()["campos"])
+        self.assertEqual(self.abrir().status_code, 201)
+        # El cierre sin contraseña, o con una equivocada, se rechaza y la caja sigue abierta.
+        for clave in ("", "otra"):
+            r = self.client.post("/api/cajas/arqueos/", {"tipo": "CIERRE", "efectivo_contado": 20000,
+                                                         "password": clave}, format="json")
+            self.assertEqual(r.status_code, 400)
+        self.assertEqual(AperturaCaja.objects.get().estado, "ABIERTA")
+        # El arqueo parcial no la pide.
+        r = self.client.post("/api/cajas/arqueos/", {"tipo": "PARCIAL", "efectivo_contado": 20000}, format="json")
+        self.assertEqual(r.status_code, 201)
+
+    def test_cinco_contrasenas_mal_cierran_la_sesion(self):
+        c = APIClient()
+        c.force_login(self.empleada)
+        for _ in range(4):
+            self.assertEqual(c.post("/api/cajas/verificar/", {"password": "mal"}, format="json").status_code, 400)
+        r = c.post("/api/cajas/verificar/", {"password": "mal"}, format="json")
+        self.assertEqual((r.status_code, r.json()["error"]), (401, "sin_sesion"))
+        self.assertEqual(c.get("/api/auth/yo/").status_code, 401)
+
+    def test_rn06_confirmar_y_rechazar_transferencias(self):
+        self.abrir()
+        pago = [{"id_medio_pago": self.transferencia.pk, "monto": 4500, "referencia": "op 1"}]
+        self.vender([{"id_producto": self.yerba.pk, "cantidad": 1}], pago)
+        self.vender([{"id_producto": self.yerba.pk, "cantidad": 1}], [{**pago[0], "referencia": "op 2"}])
+        pendientes = self.client.get("/api/pagos/?estado=PENDIENTE").json()
+        self.assertEqual([p["referencia"] for p in pendientes], ["op 1", "op 2"])
+        uno, dos = (p["id_pago"] for p in pendientes)
+
+        r = self.client.patch(f"/api/pagos/{uno}/", {"estado": "CONFIRMADO"}, format="json")
+        self.assertEqual((r.status_code, r.json()["estado"]), (200, "CONFIRMADO"))
+        r = self.client.patch(f"/api/pagos/{dos}/", {"estado": "RECHAZADO"}, format="json")
+        self.assertEqual(r.json()["estado"], "RECHAZADO")
+        # Ya resuelto, no cambia más; y no se acepta volver a PENDIENTE.
+        r = self.client.patch(f"/api/pagos/{uno}/", {"estado": "RECHAZADO"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("ya está confirmado", r.json()["mensaje"])
+        self.assertEqual(self.client.patch(f"/api/pagos/{dos}/", {"estado": "PENDIENTE"}, format="json").status_code, 400)
+        self.assertEqual(self.client.get("/api/pagos/?estado=PENDIENTE").json(), [])
+        # Una transferencia nunca suma al efectivo de la caja.
+        self.assertEqual(self.client.get("/api/cajas/actual/").json()["efectivo_esperado"], "20000.00")
+        cobros = {(c["medio_pago"], c["estado"]) for c in self.client.get("/api/cajas/actual/").json()["resumen"]["cobros"]}
+        self.assertEqual(cobros, {("TRANSFERENCIA", "CONFIRMADO"), ("TRANSFERENCIA", "RECHAZADO")})
+
+    def test_rn06_transferencias_piden_la_contrasena_de_caja(self):
+        r = self.client.get("/api/pagos/")
+        self.assertEqual(r.status_code, 403)
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
@@ -314,6 +408,7 @@ class InventarioYReportesApiTests(APITestCase):
 
     def test_hu15_reporte_de_ventas_y_ganancia(self):
         self.client.force_authenticate(self.empleada)
+        self.client.post("/api/cajas/verificar/", {"password": CLAVE}, format="json")
         self.client.post("/api/cajas/", {"monto_inicial": 20000}, format="json")
         r = self.client.post("/api/ventas/", {"lineas": [{"id_producto": self.yerba.pk, "cantidad": 2}],
                                               "pagos": [{"id_medio_pago": self.efectivo.pk, "monto": 9000}]}, format="json")

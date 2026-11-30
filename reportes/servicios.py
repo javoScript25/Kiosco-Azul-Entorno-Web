@@ -12,7 +12,8 @@ from collections import defaultdict
 from decimal import Decimal
 
 from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
-from django.db.models.functions import TruncDate
+from django.db.models.functions import ExtractHour, TruncDate
+from django.utils import timezone
 
 from . import modelos as m
 from .utiles import (
@@ -38,6 +39,10 @@ COSTO = ExpressionWrapper(
     F("cantidad") * F("costo_unitario"),
     output_field=DecimalField(max_digits=22, decimal_places=5),
 )
+
+# Horario del kiosco para los gráficos de un solo día (se amplía si hay
+# movimientos fuera de este rango).
+PRIMERA_HORA, ULTIMA_HORA = 8, 21
 
 # Qué filtros opcionales tiene cada reporte (documentación, flujo F68).
 FILTROS_POR_TIPO = {
@@ -83,6 +88,70 @@ def _vacio(**extra):
     base = {"kpis": [], "graficos": [], "tablas": [], "vacio": True}
     base.update(extra)
     return base
+
+
+def _por_hora(qs, campo_fecha, **sumas):
+    """{hora: {clave: Decimal}} con la hora local de `campo_fecha`."""
+    filas = qs.annotate(h=ExtractHour(campo_fecha)).values("h").annotate(**{k: Sum(v) for k, v in sumas.items()})
+    return {f["h"]: {k: _d(f[k]) for k in sumas} for f in filas}
+
+
+def _primeros(pares, cuantos=5, otros="Otras"):
+    """[(nombre, valor)] ordenado, con el resto sumado en "Otras" (donas legibles)."""
+    pares = sorted(pares, key=lambda x: x[1], reverse=True)
+    if len(pares) <= cuantos + 1:
+        return pares
+    resto = sum((v for _n, v in pares[cuantos:]), CERO)
+    return pares[:cuantos] + [(otros, resto)]
+
+
+def _rotulo_turno(turno, turnos):
+    """Fecha del turno; con la hora si ese día hubo más de un turno."""
+    local = timezone.localtime(turno.fecha_hora_apertura)
+    mismo_dia = sum(1 for t in turnos if timezone.localtime(t.fecha_hora_apertura).date() == local.date())
+    return f"{local:%d/%m %H:%M}" if mismo_dia > 1 else f"{local:%d/%m}"
+
+
+def _horas(*mapas):
+    usadas = [h for mapa in mapas for h in mapa]
+    desde = min([PRIMERA_HORA, *usadas])
+    hasta = max([ULTIMA_HORA, *usadas])
+    return list(range(desde, hasta + 1))
+
+
+def _grafico_temporal(titulo_dia, titulo_hora, descripcion, desde, hasta, a_desde, a_hasta,
+                      por_dia, por_dia_ant, por_hora, por_hora_ant, valor):
+    """Línea del período contra el período anterior.
+
+    Si el período es un solo día (por ejemplo "Hoy") se agrupa por hora y se
+    compara con el día anterior; si no, se agrupa por día.
+    """
+    if desde == hasta:
+        horas = _horas(por_hora, por_hora_ant)
+        etiquetas = [f"{h:02d} h" for h in horas]
+        actual = [valor(por_hora.get(h)) for h in horas]
+        anterior = [valor(por_hora_ant.get(h)) for h in horas]
+        nombres = (f"{desde:%d/%m}", f"Día anterior ({a_desde:%d/%m})")
+        titulo = titulo_hora
+    else:
+        dias = lista_de_dias(desde, hasta)
+        dias_ant = lista_de_dias(a_desde, a_hasta)
+        etiquetas = [d.strftime("%d/%m") for d in dias]
+        actual = [valor(por_dia.get(d)) for d in dias]
+        anterior = [valor(por_dia_ant.get(d)) for d in dias_ant]
+        nombres = ("Este período", f"Período anterior ({a_desde:%d/%m} al {a_hasta:%d/%m})")
+        titulo = titulo_dia
+    return {
+        "tipo": "linea",
+        "titulo": titulo,
+        "descripcion": descripcion,
+        "formato": "pesos",
+        "etiquetas": etiquetas,
+        "series": [
+            {"nombre": nombres[0], "datos": actual},
+            {"nombre": nombres[1], "datos": anterior, "punteada": True},
+        ],
+    }
 
 
 # ---------------------------------------------------------------- ventas ---
@@ -152,24 +221,17 @@ def reporte_ventas(desde, hasta, medio_pago=None, **_):
         ),
     ]
 
-    dias = lista_de_dias(desde, hasta)
-    dias_ant = lista_de_dias(a_desde, a_hasta)
     graficos = [
-        {
-            "tipo": "linea",
-            "titulo": "Ventas por día",
-            "descripcion": "Total vendido cada día del período, comparado con el período anterior.",
-            "formato": "pesos",
-            "etiquetas": [d.strftime("%d/%m") for d in dias],
-            "series": [
-                {"nombre": "Este período", "datos": [float(por_dia.get(d, (0, CERO))[1]) for d in dias]},
-                {
-                    "nombre": f"Período anterior ({a_desde:%d/%m} al {a_hasta:%d/%m})",
-                    "datos": [float(por_dia_ant.get(d, (0, CERO))[1]) for d in dias_ant],
-                    "punteada": True,
-                },
-            ],
-        }
+        _grafico_temporal(
+            "Ventas por día", "Ventas por hora",
+            "Total vendido en el período, comparado con el período anterior.",
+            desde, hasta, a_desde, a_hasta,
+            {d: {"t": t} for d, (_n, t) in por_dia.items()},
+            {d: {"t": t} for d, (_n, t) in por_dia_ant.items()},
+            _por_hora(actual, "fecha_hora", t="total"),
+            _por_hora(anterior, "fecha_hora", t="total"),
+            lambda x: float(x["t"]) if x else 0.0,
+        )
     ]
     if pagos:
         graficos.append(
@@ -254,29 +316,18 @@ def reporte_ganancias(desde, hasta, categoria=None, producto="", **_):
         _kpi("Margen", _pct(ganancia, vendido), "porcentaje", "Ganancia sobre lo vendido"),
     ]
 
-    dias = lista_de_dias(desde, hasta)
-    dias_ant = lista_de_dias(a_desde, a_hasta)
-
-    def gan(mapa, dia):
-        v, c = mapa.get(dia, (CERO, CERO))
-        return float(v - c)
-
+    lineas_ant = _lineas(*limites(a_desde, a_hasta), categoria, producto)
     graficos = [
-        {
-            "tipo": "linea",
-            "titulo": "Ganancia por día",
-            "descripcion": "Ganancia de cada día del período, comparada con el período anterior.",
-            "formato": "pesos",
-            "etiquetas": [d.strftime("%d/%m") for d in dias],
-            "series": [
-                {"nombre": "Este período", "datos": [gan(por_dia, d) for d in dias]},
-                {
-                    "nombre": f"Período anterior ({a_desde:%d/%m} al {a_hasta:%d/%m})",
-                    "datos": [gan(por_dia_ant, d) for d in dias_ant],
-                    "punteada": True,
-                },
-            ],
-        }
+        _grafico_temporal(
+            "Ganancia por día", "Ganancia por hora",
+            "Ganancia (vendido menos costo) en el período, comparada con el período anterior.",
+            desde, hasta, a_desde, a_hasta,
+            {d: {"v": v, "c": c} for d, (v, c) in por_dia.items()},
+            {d: {"v": v, "c": c} for d, (v, c) in por_dia_ant.items()},
+            _por_hora(lineas, "venta__fecha_hora", v=MONTO, c=COSTO),
+            _por_hora(lineas_ant, "venta__fecha_hora", v=MONTO, c=COSTO),
+            lambda x: float(x["v"] - x["c"]) if x else 0.0,
+        )
     ]
 
     def agrupar(campo):
@@ -292,6 +343,17 @@ def reporte_ganancias(desde, hasta, categoria=None, producto="", **_):
          Celda(g, "pesos"), Celda(_pct(g, v), "porcentaje")]
         for f, v, c, g in agrupar(["producto__categoria__nombre"])
     ]
+    categorias = _primeros([(str(f["producto__categoria__nombre"]), g)
+                            for f, _v, _c, g in agrupar(["producto__categoria__nombre"]) if g > 0])
+    if categorias:
+        graficos.append({
+            "tipo": "dona",
+            "titulo": "Ganancia por categoría",
+            "descripcion": "Qué parte de la ganancia aportó cada categoría.",
+            "formato": "pesos",
+            "etiquetas": [str(c) for c, _g in categorias],
+            "series": [{"nombre": "Ganancia", "datos": [float(g) for _c, g in categorias]}],
+        })
     por_producto = [
         [Celda(f["producto__nombre"], "texto"), Celda(v, "pesos"), Celda(c, "pesos"),
          Celda(g, "pesos"), Celda(_pct(g, v), "porcentaje")]
@@ -344,6 +406,19 @@ def reporte_mas_vendidos(desde, hasta, categoria=None, **_):
             "series": [{"nombre": "Monto vendido", "datos": [float(f["m"]) for f in por_monto]}],
         }
     ]
+    por_categoria = _primeros([
+        (f["producto__categoria__nombre"], _d(f["mm"]))
+        for f in lineas.values("producto__categoria__nombre").annotate(mm=Sum(MONTO))
+    ])
+    if por_categoria:
+        graficos.append({
+            "tipo": "dona",
+            "titulo": "Vendido por categoría",
+            "descripcion": "Reparto del monto vendido entre las categorías.",
+            "formato": "pesos",
+            "etiquetas": [n for n, _v in por_categoria],
+            "series": [{"nombre": "Vendido", "datos": [float(v) for _n, v in por_categoria]}],
+        })
     cols = [_col("#", "entero"), _col("Producto"), _col("Cantidad", "cantidad"), _col("Unidad"), _col("Monto", "pesos")]
     nota = "La cantidad mezcla unidades y kilos: para comparar productos distintos conviene mirar el monto."
     tablas = [
@@ -393,7 +468,7 @@ def reporte_caja(desde, hasta, **_):
         ultimo = cierre or (arqs[-1] if arqs else None)
         diferencia = (ultimo.efectivo_contado - ultimo.efectivo_esperado) if ultimo else None
         if cierre:
-            cierres.append((t, cierre.efectivo_contado - cierre.efectivo_esperado))
+            cierres.append((t, cierre, cierre.efectivo_contado - cierre.efectivo_esperado))
         filas_turnos.append([
             Celda(t.fecha_hora_apertura, "fechahora"), Celda(nombre_usuario(t.usuario), "texto"),
             Celda(rotulo(t.estado), "texto"), Celda(t.monto_inicial, "pesos"),
@@ -404,8 +479,8 @@ def reporte_caja(desde, hasta, **_):
             Celda(diferencia, "pesos"),
         ])
 
-    diferencia_total = sum((d for _t, d in cierres), CERO)
-    con_diferencia = sum(1 for _t, d in cierres if d != 0)
+    diferencia_total = sum((d for _t, _a, d in cierres), CERO)
+    con_diferencia = sum(1 for _t, _a, d in cierres if d != 0)
     kpis = [
         _kpi("Turnos de caja", len(turnos), "entero", f"{len(cierres)} cerrado(s)"),
         _kpi("Ingresos de efectivo", suma(movimientos, m.MOV_INGRESO), "pesos", "Movimientos que no son ventas"),
@@ -417,13 +492,41 @@ def reporte_caja(desde, hasta, **_):
 
     graficos = []
     if cierres:
+        etiquetas = [_rotulo_turno(t, turnos) for t, _a, _d in cierres]
+        graficos.append({
+            "tipo": "barras",
+            "titulo": "Efectivo esperado y contado en cada cierre",
+            "descripcion": "Lo que el sistema esperaba encontrar en la caja y lo que se contó al cerrar.",
+            "formato": "pesos",
+            "etiquetas": etiquetas,
+            "series": [
+                {"nombre": "Esperado", "datos": [float(a.efectivo_esperado) for _t, a, _d in cierres]},
+                {"nombre": "Contado", "datos": [float(a.efectivo_contado) for _t, a, _d in cierres]},
+            ],
+        })
+    mov_turno = [(t, mov_por_turno[t.pk]) for t in turnos if mov_por_turno[t.pk]]
+    if mov_turno:
+        graficos.append({
+            "tipo": "barras",
+            "titulo": "Ingresos y egresos de cada turno",
+            "descripcion": "Movimientos de efectivo que no son ventas: cambio que entra, pagos y retiros que salen.",
+            "formato": "pesos",
+            "etiquetas": [_rotulo_turno(t, turnos) for t, _m in mov_turno],
+            "series": [
+                {"nombre": "Ingresos", "datos": [float(suma(ms, m.MOV_INGRESO)) for _t, ms in mov_turno]},
+                {"nombre": "Egresos y retiros",
+                 "datos": [float(suma(ms, m.MOV_EGRESO) + suma(ms, m.MOV_RETIRO)) for _t, ms in mov_turno]},
+            ],
+        })
+    if any(d for _t, _a, d in cierres):
         graficos.append({
             "tipo": "barras",
             "titulo": "Diferencia de cada cierre",
-            "descripcion": "Efectivo contado menos efectivo esperado en cada cierre de caja. Cero significa que cerró justo.",
+            "descripcion": "Efectivo contado menos efectivo esperado en cada cierre. Cero significa que cerró justo.",
             "formato": "pesos",
-            "etiquetas": [f"{t.fecha_hora_apertura:%d/%m} {nombre_usuario(t.usuario)}" for t, _ in cierres],
-            "series": [{"nombre": "Diferencia", "datos": [float(d) for _t, d in cierres]}],
+            "etiquetas": [_rotulo_turno(t, turnos) for t, _a, _d in cierres],
+            "series": [{"nombre": "Diferencia", "datos": [float(d) for _t, _a, d in cierres]}],
+            "signo": True,
         })
 
     tablas = [
@@ -490,6 +593,19 @@ def reporte_stock(desde, hasta, categoria=None, producto="", **_):
 
     ajustes = {k: v for k, v in por_motivo.items() if k not in m.MOTIVOS_REGULARES}
     graficos = []
+    if alertas:
+        primeros = alertas[:10]
+        graficos.append({
+            "tipo": "barras-h",
+            "titulo": "Productos para reponer: stock y mínimo",
+            "descripcion": "Stock actual de cada producto comparado con su stock mínimo.",
+            "formato": "cantidad",
+            "etiquetas": [f"{p.nombre} ({UNIDADES.get(p.unidad_medida, '')})" for p in primeros],
+            "series": [
+                {"nombre": "Stock actual", "datos": [float(p.cantidad_actual) for p in primeros]},
+                {"nombre": "Stock mínimo", "datos": [float(p.stock_minimo) for p in primeros]},
+            ],
+        })
     if ajustes:
         motivos = sorted(ajustes)
         graficos.append({

@@ -640,7 +640,7 @@ input[type="radio"] {
 }
 .graficos {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
   gap: 16px;
   margin-bottom: 28px;
 }
@@ -665,4 +665,4 @@ td.num {
 .aviso.error p {
   margin: 0;
   color: inherit;
-}
+}

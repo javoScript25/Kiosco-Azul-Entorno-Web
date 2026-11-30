@@ -153,48 +153,85 @@ Elegí el tipo de reporte y el período.
   if (!crudo || !globalThis.Chart) {
     return;
   }
+  // Estilo de los gráficos de AdminLTE 4 (frontend/adminlte/libreria):
+  // área con degradé y curva suave, barras redondeadas y donas finas.
   const { cssVar, alpha, areaFill } = globalThis.lteChartTheme;
   const marca = cssVar('--marca');
-  const suave = cssVar('--suave');
-  const tonos = [1, 0.75, 0.55, 0.4, 0.28, 0.18];
+  const claro = alpha(marca, 0.38);
+  const gris = cssVar('--suave');
+  const fondo = cssVar('--papel') || '#fff';
+  const tonos = [1, 0.72, 0.5, 0.34, 0.22, 0.14];
   const numero = (v, dec) => Number(v).toLocaleString('es-AR', { maximumFractionDigits: dec });
   const formatear = (formato, v) => (formato === 'pesos' ? '$ ' + numero(v, 0) : numero(v, 3));
+  const corto = (formato, v) => {
+    if (formato !== 'pesos') return numero(v, 1);
+    const a = Math.abs(v);
+    if (a >= 1e6) return '$ ' + numero(v / 1e6, 1) + ' M';
+    if (a >= 1e4) return '$ ' + numero(v / 1e3, 0) + ' mil';
+    return '$ ' + numero(v, 0);
+  };
 
   JSON.parse(crudo.textContent).forEach((g, i) => {
     const lienzo = document.getElementById('grafico-' + i);
     const horizontal = g.tipo === 'barras-h';
     const dona = g.tipo === 'dona';
     const linea = g.tipo === 'linea';
+    const varias = g.series.length > 1;
 
     const datasets = g.series.map((s, j) => {
-      const color = j === 0 ? marca : suave;
       if (dona) {
-        return { label: s.nombre, data: s.datos, backgroundColor: s.datos.map((_, k) => alpha(marca, tonos[k % tonos.length])) };
+        return {
+          label: s.nombre, data: s.datos, borderColor: fondo, borderWidth: 2, hoverOffset: 6,
+          backgroundColor: s.datos.map((_, k) => alpha(marca, tonos[k % tonos.length])),
+        };
       }
       if (linea) {
+        const color = s.punteada ? gris : marca;
         return {
-          label: s.nombre, data: s.datos, borderColor: color, tension: 0.3,
+          label: s.nombre, data: s.datos, borderColor: color, tension: 0.4, cubicInterpolationMode: 'monotone',
           borderDash: s.punteada ? [6, 5] : [],
           borderWidth: s.punteada ? 2 : 3,
           pointRadius: s.punteada ? 0 : 3,
+          pointHoverRadius: 6,
           pointBackgroundColor: color,
           fill: !s.punteada,
-          backgroundColor: s.punteada ? 'transparent' : areaFill(color, 0.25, 0),
+          backgroundColor: s.punteada ? 'transparent' : areaFill(color, 0.3, 0),
+          order: s.punteada ? 2 : 1,
         };
       }
-      return { label: s.nombre, data: s.datos, backgroundColor: color };
+      const color = j === 0 ? marca : claro;
+      return {
+        label: s.nombre, data: s.datos, borderRadius: 4, borderSkipped: false,
+        maxBarThickness: horizontal ? 18 : 42, categoryPercentage: 0.7, barPercentage: 0.9,
+        backgroundColor: g.signo ? s.datos.map((v) => (v < 0 ? claro : marca)) : color,
+      };
     });
 
     const opciones = {
       indexAxis: horizontal ? 'y' : 'x',
+      maintainAspectRatio: false,
       plugins: {
-        legend: { display: g.series.length > 1 || dona },
-        tooltip: { callbacks: { label: (item) => item.dataset.label + ': ' + formatear(g.formato, dona ? item.parsed : (horizontal ? item.parsed.x : item.parsed.y)) } },
+        legend: { display: varias || dona, position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
+        tooltip: {
+          callbacks: {
+            label: (item) => item.dataset.label + ': ' + formatear(g.formato, dona ? item.parsed : (horizontal ? item.parsed.x : item.parsed.y)),
+          },
+        },
       },
     };
-    if (!dona) {
-      const valores = { beginAtZero: true, ticks: { callback: (v) => formatear(g.formato, v) } };
-      opciones.scales = horizontal ? { x: valores, y: { grid: { display: false } } } : { y: valores };
+    if (dona) {
+      opciones.cutout = '68%';
+    } else {
+      const todos = g.series.flatMap((s) => s.datos);
+      const valores = {
+        beginAtZero: true,
+        grace: '8%',
+        ticks: { precision: 0, maxTicksLimit: 6, callback: (v) => corto(g.formato, v) },
+        // Si todo es cero el eje no inventa escalones de $ 0,1.
+        suggestedMax: todos.some((v) => v !== 0) ? undefined : 1,
+      };
+      const categorias = { grid: { display: false } };
+      opciones.scales = horizontal ? { x: valores, y: categorias } : { y: valores, x: categorias };
     }
     new Chart(lienzo, { type: dona ? 'doughnut' : (linea ? 'line' : 'bar'), data: { labels: g.etiquetas, datasets }, options: opciones });
   });

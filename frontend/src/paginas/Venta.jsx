@@ -3,6 +3,7 @@ import { api, formatoCantidad, formatoFecha, formatoPesos } from '../api.js'
 import Confirmar from '../componentes/Confirmar.jsx'
 
 // HU-07 y HU-08: registrar una venta (buscar producto, armar el detalle, cobrar y dar el vuelto).
+// La venta se puede suspender (queda en espera, sin cobrar ni descontar stock) y retomar después.
 // Venta, pagos y stock se guardan juntos en el servidor (RNF-03).
 const redondear = (v) => Math.round(v * 100) / 100
 const PAGO_VACIO = { id_medio_pago: '', monto: '', referencia: '' }
@@ -19,9 +20,16 @@ export default function Venta() {
   const [ventasTurno, setVentasTurno] = useState([])
   const [enviando, setEnviando] = useState(false)
   const [cancelando, setCancelando] = useState(false)
+  const [idSuspendida, setIdSuspendida] = useState(null) // venta retomada
+  const [suspendidas, setSuspendidas] = useState([])
+  const [descartando, setDescartando] = useState(null)
+  const [aviso, setAviso] = useState('')
   const buscador = useRef(null)
 
-  const cargarVentas = () => api('/ventas/').then(setVentasTurno).catch(() => {})
+  const cargarVentas = () => {
+    api('/ventas/').then(setVentasTurno).catch(() => {})
+    api('/ventas/suspendidas/').then(setSuspendidas).catch(() => {})
+  }
   useEffect(() => {
     api('/cajas/actual/').then(setCaja).catch((e) => (e.status === 404 ? setCaja(null) : setError(e)))
     api('/medios-pago/').then((m) => {
@@ -82,6 +90,7 @@ export default function Venta() {
   const cambiarPago = (i, campo, valor) => setPagos((ps) => ps.map((p, j) => (j === i ? { ...p, [campo]: valor } : p)))
 
   function limpiar() {
+    setIdSuspendida(null)
     setLineas([])
     setPagos([{ ...PAGO_VACIO, id_medio_pago: efectivoId }])
     setResultados(null)
@@ -99,8 +108,10 @@ export default function Venta() {
         datos: {
           lineas: lineas.map((l) => ({ id_producto: l.producto.id_producto, cantidad: l.cantidad })),
           pagos: pagos.map((p) => ({ id_medio_pago: Number(p.id_medio_pago), monto: montoDe(p), referencia: p.referencia })),
+          id_suspendida: idSuspendida,
         },
       })
+      setAviso('')
       setComprobante(venta)
       limpiar()
       cargarVentas()
@@ -108,6 +119,57 @@ export default function Venta() {
       setError(err)
     } finally {
       setEnviando(false)
+    }
+  }
+
+  async function suspender() {
+    setEnviando(true)
+    setError(null)
+    try {
+      const venta = await api('/ventas/', {
+        metodo: 'POST',
+        datos: {
+          lineas: lineas.map((l) => ({ id_producto: l.producto.id_producto, cantidad: l.cantidad })),
+          suspender: true,
+          id_suspendida: idSuspendida,
+        },
+      })
+      setComprobante(null)
+      setAviso(`Venta N.º ${venta.id_venta} suspendida por ${formatoPesos(venta.total)}. Retomala desde «Ventas en espera».`)
+      limpiar()
+      cargarVentas()
+    } catch (err) {
+      setError(err)
+    } finally {
+      setEnviando(false)
+    }
+  }
+
+  async function retomar(venta) {
+    setError(null)
+    try {
+      // Se trae cada producto para vender con el precio y el stock de ahora.
+      const productos = await Promise.all(venta.detalles.map((d) => api(`/productos/${d.id_producto}/`)))
+      setLineas(venta.detalles.map((d, i) => ({ producto: productos[i], cantidad: String(Number(d.cantidad)) })))
+      setPagos([{ ...PAGO_VACIO, id_medio_pago: efectivoId }])
+      setIdSuspendida(venta.id_venta)
+      setComprobante(null)
+      setAviso(`Retomaste la venta N.º ${venta.id_venta}. Podés agregar productos, cobrarla o volver a suspenderla.`)
+      buscador.current?.focus()
+    } catch (err) {
+      setError(err)
+    }
+  }
+
+  async function descartar(venta) {
+    setDescartando(null)
+    try {
+      await api(`/ventas/${venta.id_venta}/`, { metodo: 'PATCH', datos: { estado: 'CANCELADA' } })
+      setAviso(`Venta suspendida N.º ${venta.id_venta} cancelada.`)
+      if (idSuspendida === venta.id_venta) limpiar()
+      cargarVentas()
+    } catch (err) {
+      setError(err)
     }
   }
 
@@ -127,7 +189,8 @@ export default function Venta() {
   return (
     <>
       <p className="text-uppercase small fw-bold text-primary mb-1">2.0 Registrar venta</p>
-      <h1 className="fw-bold">Nueva venta</h1>
+      <h1 className="fw-bold">{idSuspendida ? `Venta N.º ${idSuspendida} (retomada)` : 'Nueva venta'}</h1>
+      {aviso && <div className="alert alert-info py-2">{aviso}</div>}
 
       {comprobante && (
         <div className="alert alert-success d-flex justify-content-between flex-wrap gap-2" role="status">
@@ -271,11 +334,42 @@ export default function Venta() {
               <button className="btn btn-primary btn-lg" disabled={!puedeConfirmar} onClick={confirmar}>
                 {enviando ? 'Guardando…' : 'Confirmar venta'}
               </button>
-              <button className="btn btn-outline-danger" disabled={lineas.length === 0} onClick={() => setCancelando(true)}>
-                Cancelar venta
-              </button>
+              <div className="d-flex gap-2">
+                <button className="btn btn-outline-primary flex-fill" disabled={lineas.length === 0 || enviando} onClick={suspender}>
+                  Suspender
+                </button>
+                <button className="btn btn-outline-danger flex-fill" disabled={lineas.length === 0} onClick={() => setCancelando(true)}>
+                  Cancelar venta
+                </button>
+              </div>
             </div>
           </div>
+
+          {suspendidas.length > 0 && (
+            <div className="ka-tarjeta p-4 mt-4">
+              <h2 className="h6 fw-bold">
+                Ventas en espera <span className="badge text-bg-warning ms-1">{suspendidas.length}</span>
+              </h2>
+              <ul className="list-unstyled m-0">
+                {suspendidas.map((v) => (
+                  <li key={v.id_venta} className="d-flex flex-wrap align-items-center justify-content-between gap-2 py-2 border-top">
+                    <span>
+                      <strong>N.º {v.id_venta}</strong> · {formatoPesos(v.total)}
+                      <span className="d-block small text-secondary">
+                        {formatoFecha(v.fecha_hora)} · {v.detalles.map((d) => d.producto).join(', ')}
+                      </span>
+                    </span>
+                    <span className="d-flex gap-2">
+                      <button className="btn btn-sm btn-primary" disabled={idSuspendida === v.id_venta} onClick={() => retomar(v)}>
+                        Retomar
+                      </button>
+                      <button className="btn btn-sm btn-outline-danger" onClick={() => setDescartando(v)}>Cancelar</button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       </div>
 
@@ -307,8 +401,20 @@ export default function Venta() {
       </div>
 
       <Confirmar abierto={cancelando} titulo="¿Cancelar esta venta?" textoBoton="Sí, cancelar"
-        onConfirmar={limpiar} onCancelar={() => setCancelando(false)}>
-        <p className="mb-0">Se quitan los {lineas.length} productos cargados. No se guarda nada y el stock no cambia.</p>
+        onConfirmar={() => (idSuspendida ? descartar({ id_venta: idSuspendida }) : limpiar())}
+        onCancelar={() => setCancelando(false)}>
+        <p className="mb-0">
+          Se quitan los {lineas.length} productos cargados y el stock no cambia.
+          {idSuspendida && ` La venta suspendida N.º ${idSuspendida} queda cancelada.`}
+        </p>
+      </Confirmar>
+      <Confirmar abierto={!!descartando} titulo="¿Cancelar la venta en espera?" textoBoton="Sí, cancelar"
+        onConfirmar={() => descartar(descartando)} onCancelar={() => setDescartando(null)}>
+        {descartando && (
+          <p className="mb-0">
+            La venta N.º {descartando.id_venta} por {formatoPesos(descartando.total)} queda cancelada. El stock no cambia.
+          </p>
+        )}
       </Confirmar>
     </>
   )

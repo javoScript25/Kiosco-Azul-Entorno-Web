@@ -24,9 +24,9 @@ from catalogo.services import (
 from cuentas.models import Usuario
 from cuentas.services import quedaria_sin_administrador
 from ventas.models import MedioPago, Pago, Venta
-from ventas.services import registrar_venta
+from ventas.services import cancelar_suspendida, registrar_venta, resolver_transferencia, suspender_venta
 from . import serializers as s
-from .permisos import EsAdministrador, LecturaOAdministrador
+from .permisos import CLAVE_CAJA, CajaVerificada, EsAdministrador, LecturaOAdministrador
 
 
 def datos_de_sesion(usuario):
@@ -249,8 +249,42 @@ class MedioPagoLista(generics.ListAPIView):
     queryset = MedioPago.objects.filter(activo=True)
 
 
+INTENTOS_CAJA = "caja_intentos"
+MAX_INTENTOS_CAJA = 5
+
+
+class CajaVerificar(APIView):
+    """Contraseña al entrar al módulo de caja.
+
+    GET  /api/cajas/verificar/ -> {"verificada": true|false}
+    POST /api/cajas/verificar/ {"password": "..."} -> 200 si es la del usuario de la sesión.
+    Tras cinco contraseñas mal puestas se cierra la sesión (igual que el bloqueo del login).
+    """
+
+    def get(self, request):
+        return Response({"verificada": request.session.get(CLAVE_CAJA) == request.user.pk})
+
+    def post(self, request):
+        datos = s.ClaveEntrada(data=request.data)
+        datos.is_valid(raise_exception=True)
+        if request.user.check_password(datos.validated_data["password"]):
+            request.session[CLAVE_CAJA] = request.user.pk
+            request.session.pop(INTENTOS_CAJA, None)
+            return Response({"verificada": True})
+        intentos = request.session.get(INTENTOS_CAJA, 0) + 1
+        if intentos >= MAX_INTENTOS_CAJA:
+            logout(request)
+            return Response({"error": "sin_sesion",
+                             "mensaje": "Cinco contraseñas incorrectas: se cerró la sesión por seguridad."},
+                            status=status.HTTP_401_UNAUTHORIZED)
+        request.session[INTENTOS_CAJA] = intentos
+        raise ValidationError({"password": [f"La contraseña no es correcta. Te quedan {MAX_INTENTOS_CAJA - intentos} intento(s)."]})
+
+
 class CajaAbrir(APIView):
     """POST /api/cajas/ {"monto_inicial": 20000} (HU-06)."""
+
+    permission_classes = [CajaVerificada]
 
     def post(self, request):
         datos = s.AperturaCajaSerializer(data=request.data)
@@ -305,6 +339,8 @@ def datos_de_caja(caja):
 class CajaMovimientos(APIView):
     """POST /api/cajas/movimientos/ {"tipo": "EGRESO", "monto": 5000, "concepto": "..."} (HU-09)."""
 
+    permission_classes = [CajaVerificada]
+
     def post(self, request):
         datos = s.MovimientoCajaSerializer(data=request.data)
         datos.is_valid(raise_exception=True)
@@ -315,17 +351,59 @@ class CajaMovimientos(APIView):
 class CajaArqueos(APIView):
     """POST /api/cajas/arqueos/ {"tipo": "PARCIAL" | "CIERRE", "efectivo_contado": 17500} (HU-10).
 
-    El CIERRE deja la caja CERRADA y devuelve la planilla del turno (HU-11).
+    El CIERRE deja la caja CERRADA y devuelve la planilla del turno (HU-11). Para cerrar
+    se vuelve a pedir la contraseña ("password"), y después hay que verificarla de nuevo
+    para volver a entrar a la caja.
     """
+
+    permission_classes = [CajaVerificada]
 
     def post(self, request):
         datos = s.ArqueoEntrada(data=request.data)
         datos.is_valid(raise_exception=True)
+        clave = datos.validated_data.pop("password", "")
+        cierre = datos.validated_data["tipo"] == "CIERRE"
+        if cierre and not request.user.check_password(clave or ""):
+            raise ValidationError({"password": ["Para cerrar la caja ingresá tu contraseña correcta."]})
         arqueo = arquear(usuario=request.user, **datos.validated_data)
+        if cierre:
+            request.session.pop(CLAVE_CAJA, None)
         caja = arqueo.apertura_caja
         caja.refresh_from_db()
         return Response({"arqueo": s.ArqueoSerializer(arqueo).data, "caja": datos_de_caja(caja)},
                         status=status.HTTP_201_CREATED)
+
+
+class TransferenciaLista(APIView):
+    """GET /api/pagos/?estado=PENDIENTE: pagos por transferencia (3.3, RN-06).
+
+    Sin filtro devuelve los pendientes y los últimos resueltos.
+    """
+
+    permission_classes = [CajaVerificada]
+
+    def get(self, request):
+        pagos = Pago.objects.filter(medio_pago__nombre=MedioPago.Nombre.TRANSFERENCIA).select_related(
+            "venta__usuario")
+        estado = request.query_params.get("estado")
+        if estado:
+            pagos = pagos.filter(estado=estado.upper())
+        pendientes = pagos.filter(estado=Pago.Estado.PENDIENTE).order_by("fecha_hora", "pk")
+        resueltos = pagos.exclude(estado=Pago.Estado.PENDIENTE).order_by("-fecha_hora", "-pk")[:10]
+        return Response(s.TransferenciaSerializer([*pendientes, *resueltos], many=True).data)
+
+
+class TransferenciaDetalle(APIView):
+    """PATCH /api/pagos/{id}/ {"estado": "CONFIRMADO" | "RECHAZADO"}: confirmar o rechazar."""
+
+    permission_classes = [CajaVerificada]
+
+    def patch(self, request, pk):
+        datos = s.TransferenciaEntrada(data=request.data)
+        datos.is_valid(raise_exception=True)
+        get_object_or_404(Pago, pk=pk, medio_pago__nombre=MedioPago.Nombre.TRANSFERENCIA)
+        pago = resolver_transferencia(id_pago=pk, estado=datos.validated_data["estado"])
+        return Response(s.TransferenciaSerializer(pago).data)
 
 
 class VentaLista(APIView):
@@ -340,7 +418,7 @@ class VentaLista(APIView):
         if caja is None:
             return Response([])
         ventas = (
-            caja.ventas.select_related("usuario")
+            caja.ventas.exclude(estado=Venta.Estado.SUSPENDIDA).select_related("usuario")
             .prefetch_related("detalles__producto", "pagos__medio_pago")
             .order_by("-fecha_hora", "-pk")[:20]
         )
@@ -356,11 +434,37 @@ class VentaLista(APIView):
             lineas = [(productos[l["id_producto"]], l["cantidad"]) for l in d["lineas"]]
         except KeyError:
             raise ValidationError({"no_field_errors": ["Uno de los productos no existe."]})
+        if d["suspender"]:
+            venta = suspender_venta(usuario=request.user, lineas=lineas, id_suspendida=d["id_suspendida"])
+            return Response(s.VentaSerializer(venta).data, status=status.HTTP_201_CREATED)
         try:
             pagos = [(medios[p["id_medio_pago"]], p["monto"], p["referencia"]) for p in d["pagos"]]
         except KeyError:
             raise ValidationError({"no_field_errors": ["Uno de los medios de pago no existe o no está activo."]})
-        venta, vuelto = registrar_venta(usuario=request.user, lineas=lineas, pagos=pagos)
+        venta, vuelto = registrar_venta(usuario=request.user, lineas=lineas, pagos=pagos,
+                                        id_suspendida=d["id_suspendida"])
         datos_venta = s.VentaSerializer(venta).data
         datos_venta["vuelto"] = f"{vuelto:.2f}"
         return Response(datos_venta, status=status.HTTP_201_CREATED)
+
+
+class VentasSuspendidas(APIView):
+    """GET /api/ventas/suspendidas/: ventas en espera para retomar (2.0)."""
+
+    def get(self, request):
+        ventas = (
+            Venta.objects.filter(estado=Venta.Estado.SUSPENDIDA)
+            .select_related("usuario").prefetch_related("detalles__producto")
+            .order_by("fecha_hora", "pk")
+        )
+        return Response(s.VentaSerializer(ventas, many=True).data)
+
+
+class VentaDetalle(APIView):
+    """PATCH /api/ventas/{id}/ {"estado": "CANCELADA"}: cancelar una venta suspendida."""
+
+    def patch(self, request, pk):
+        datos = s.VentaEstadoEntrada(data=request.data)
+        datos.is_valid(raise_exception=True)
+        get_object_or_404(Venta, pk=pk)
+        return Response(s.VentaSerializer(cancelar_suspendida(id_venta=pk)).data)

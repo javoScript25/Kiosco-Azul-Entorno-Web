@@ -43,157 +43,86 @@ No hay una caja abierta.
 {% endif %}
 </div>
 
-<div class="row g-4 mb-4">
+{% if panel %}
+<div class="row g-4 mb-5">
   <div class="col-lg-6">
     <div class="card h-100">
       <div class="card-header">
         <h3 class="card-title">Ventas de los últimos 7 días</h3>
+        <div class="card-tools">
+          <a class="btn btn-tool" href="{% url 'reportes:resumen' %}?tipo=ventas&amp;periodo=semana">Ver reporte</a>
+        </div>
       </div>
       <div class="card-body">
-        <div class="position-relative" style="height: 300px">
+        {% if panel.hay_ventas %}
+        <div class="position-relative" style="height: 340px">
           <canvas
             id="revenue-chart"
             role="img"
-            aria-label="Gráfico de área con las ventas de esta semana y la semana pasada"
+            aria-label="Gráfico de área con lo vendido cada día de los últimos 7 días y de los 7 días anteriores"
           ></canvas>
         </div>
+        {% else %}
+        <p class="text-secondary m-0">Todavía no hay ventas en las últimas dos semanas.</p>
+        {% endif %}
       </div>
     </div>
   </div>
 
-  <!-- Latest Orders -->
   <div class="col-lg-6">
     <div class="card h-100">
       <div class="card-header">
-        <h3 class="card-title">Latest Orders</h3>
-
+        <h3 class="card-title">Más vendidos de la semana</h3>
         <div class="card-tools">
-          <button
-            type="button"
-            class="btn btn-tool"
-            data-lte-toggle="card-collapse"
-            aria-label="Collapse card"
-          >
+          <button type="button" class="btn btn-tool" data-lte-toggle="card-collapse" aria-label="Contraer">
             <i data-lte-icon="expand" class="bi bi-plus-lg"></i>
             <i data-lte-icon="collapse" class="bi bi-dash-lg"></i>
-          </button>
-          <button
-            type="button"
-            class="btn btn-tool"
-            data-lte-toggle="card-remove"
-            aria-label="Remove card"
-          >
-            <i class="bi bi-x-lg"></i>
           </button>
         </div>
       </div>
       <div class="card-body p-0">
+        {% if panel.mas_vendidos %}
         <div class="table-responsive">
-          <table class="table m-0">
+          <table class="table table-sm m-0 align-middle" style="min-width: 0">
             <thead>
               <tr>
-                <th>Order ID</th>
-                <th>Item</th>
-                <th>Status</th>
-                <th>Popularity</th>
+                <th scope="col">Producto</th>
+                <th scope="col" class="text-end">Vendido</th>
+                <th scope="col">Stock</th>
+                <th scope="col">Últimos 7 días</th>
               </tr>
             </thead>
             <tbody>
+              {% for fila in panel.mas_vendidos %}
               <tr>
                 <td>
-                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="#">OR9842</a>
+                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="{{ fila.producto.get_absolute_url }}">{{ fila.producto.nombre }}</a>
+                  <small class="d-block text-secondary">{{ fila.producto.categoria }}</small>
                 </td>
-                <td>Call of Duty IV</td>
-                <td><span class="badge text-bg-success">Shipped</span></td>
+                <td class="text-end text-nowrap">$ {{ fila.monto|floatformat:"0g" }}</td>
+                <td><span class="badge text-bg-{{ fila.color }}">{{ fila.estado }}</span></td>
                 <td>
-                  <div class="position-relative" style="width: 150px; height: 30px">
-                    <canvas id="table-sparkline-1" role="img" aria-label="Popularity trend"></canvas>
+                  <div class="position-relative" style="width: 96px; height: 30px">
+                    <canvas id="{{ fila.id }}" role="img" aria-label="Unidades de {{ fila.producto.nombre }} vendidas cada día de la semana"></canvas>
                   </div>
                 </td>
               </tr>
-              <tr>
-                <td>
-                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="#">OR1848</a>
-                </td>
-                <td>Samsung Smart TV</td>
-                <td><span class="badge text-bg-warning">Pending</span></td>
-                <td>
-                  <div class="position-relative" style="width: 150px; height: 30px">
-                    <canvas id="table-sparkline-2" role="img" aria-label="Popularity trend"></canvas>
-                  </div>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="#">OR7429</a>
-                </td>
-                <td>iPhone 6 Plus</td>
-                <td><span class="badge text-bg-danger">Delivered</span></td>
-                <td>
-                  <div class="position-relative" style="width: 150px; height: 30px">
-                    <canvas id="table-sparkline-3" role="img" aria-label="Popularity trend"></canvas>
-                  </div>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="#">OR7429</a>
-                </td>
-                <td>Samsung Smart TV</td>
-                <td><span class="badge text-bg-info">Processing</span></td>
-                <td>
-                  <div class="position-relative" style="width: 150px; height: 30px">
-                    <canvas id="table-sparkline-4" role="img" aria-label="Popularity trend"></canvas>
-                  </div>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="#">OR1848</a>
-                </td>
-                <td>Samsung Smart TV</td>
-                <td><span class="badge text-bg-warning">Pending</span></td>
-                <td>
-                  <div class="position-relative" style="width: 150px; height: 30px">
-                    <canvas id="table-sparkline-5" role="img" aria-label="Popularity trend"></canvas>
-                  </div>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="#">OR7429</a>
-                </td>
-                <td>iPhone 6 Plus</td>
-                <td><span class="badge text-bg-danger">Delivered</span></td>
-                <td>
-                  <div class="position-relative" style="width: 150px; height: 30px">
-                    <canvas id="table-sparkline-6" role="img" aria-label="Popularity trend"></canvas>
-                  </div>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <a class="link-offset-2 link-underline-opacity-25 link-underline-opacity-100-hover" href="#">OR9842</a>
-                </td>
-                <td>Call of Duty IV</td>
-                <td><span class="badge text-bg-success">Shipped</span></td>
-                <td>
-                  <div class="position-relative" style="width: 150px; height: 30px">
-                    <canvas id="table-sparkline-7" role="img" aria-label="Popularity trend"></canvas>
-                  </div>
-                </td>
-              </tr>
+              {% endfor %}
             </tbody>
           </table>
         </div>
+        {% else %}
+        <p class="text-secondary m-3">No hubo ventas en los últimos 7 días.</p>
+        {% endif %}
       </div>
       <div class="card-footer bg-body clearfix">
-        <a href="javascript:void(0)" class="btn btn-sm btn-primary float-start">Place New Order</a>
-        <a href="javascript:void(0)" class="btn btn-sm btn-secondary float-end">View All Orders</a>
+        <a href="{% url 'reportes:resumen' %}?tipo=mas-vendidos&amp;periodo=semana" class="boton float-start">Ver más vendidos</a>
+        <a href="{% url 'reportes:resumen' %}?tipo=stock&amp;periodo=semana" class="boton secundario float-end">Ver stock</a>
       </div>
     </div>
   </div>
 </div>
+{% endif %}
 
 <div class="encabezado">
 <h2>Alertas de stock mínimo</h2>
@@ -216,121 +145,95 @@ No hay una caja abierta.
 {% endblock %}
 
 {% block scripts %}
+{% if panel %}
+{{ panel.grafico|json_script:"datos-inicio" }}
 <script>
-  const { areaFill, cssVar } = globalThis.lteChartTheme;
-  const azul = cssVar('--bs-primary');
-  const gris = cssVar('--bs-secondary');
-  const pesos = (valor) => '$ ' + Number(valor).toLocaleString('es-AR');
+(() => {
+  const crudo = document.getElementById('datos-inicio');
+  if (!crudo || !globalThis.Chart) {
+    return;
+  }
+  const datos = JSON.parse(crudo.textContent);
+  const { areaFill, cssVar, alpha } = globalThis.lteChartTheme;
+  const azul = cssVar('--marca') || cssVar('--bs-primary');
+  const gris = cssVar('--suave') || cssVar('--bs-secondary');
+  const pesos = (valor) => '$ ' + Number(valor).toLocaleString('es-AR', { maximumFractionDigits: 0 });
 
-  // Datos de ejemplo: se reemplazan por los de la vista más adelante.
-  new Chart(document.querySelector('#revenue-chart'), {
-    type: 'line',
-    data: {
-      labels: ['Sáb', 'Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie'],
-      datasets: [
-        {
-          label: 'Esta semana',
-          data: [98, 71, 84, 92, 105, 118, 126],
-          borderColor: azul,
-          backgroundColor: areaFill(azul, 0.25, 0),
-          pointBackgroundColor: azul,
-          fill: true,
-          tension: 0.3,
-          borderWidth: 3,
-          pointRadius: 4,
-          order: 1,
-        },
-        {
-          label: 'Semana pasada',
-          data: [90, 75, 80, 85, 99, 110, 112],
-          borderColor: gris,
-          borderDash: [6, 5],
-          backgroundColor: 'transparent',
-          pointBackgroundColor: gris,
-          fill: false,
-          tension: 0.3,
-          borderWidth: 2,
-          pointRadius: 0,
-          order: 2,
-        },
-      ],
-    },
-    options: {
-      scales: {
-        y: {
-          beginAtZero: true,
-          ticks: { callback: (valor) => pesos(valor) },
-        },
-      },
-      plugins: {
-        tooltip: {
-          callbacks: {
-            label: (item) => `${item.dataset.label}: ${pesos(item.parsed.y)}`,
-          },
-        },
-      },
-    },
-  });
-
-  // Sparklines de la tabla "Latest Orders"
-  function createSparklineChart(selector, data) {
-    const primary = cssVar('--bs-primary', '#0d6efd');
-
-    return new Chart(document.querySelector(selector), {
+  const area = document.querySelector('#revenue-chart');
+  if (area) {
+    new Chart(area, {
       type: 'line',
       data: {
-        labels: data.map((value, index) => index + 1),
+        labels: datos.etiquetas,
         datasets: [
           {
-            data,
-            borderColor: primary,
-            backgroundColor: primary,
-            pointHoverRadius: 3,
+            label: 'Últimos 7 días',
+            data: datos.esta,
+            borderColor: azul,
+            backgroundColor: areaFill(azul, 0.3, 0),
+            pointBackgroundColor: azul,
+            fill: true,
+            tension: 0.4,
+            borderWidth: 3,
+            pointRadius: 4,
+            order: 1,
+          },
+          {
+            label: '7 días anteriores',
+            data: datos.pasada,
+            borderColor: gris,
+            borderDash: [6, 5],
+            backgroundColor: 'transparent',
+            fill: false,
+            tension: 0.4,
+            borderWidth: 2,
+            pointRadius: 0,
+            order: 2,
           },
         ],
       },
       options: {
-        layout: {
-          padding: 3,
+        maintainAspectRatio: false,
+        scales: {
+          x: { grid: { display: false } },
+          y: { beginAtZero: true, ticks: { maxTicksLimit: 6, callback: (valor) => pesos(valor) } },
         },
         plugins: {
-          legend: {
-            display: false,
-          },
-          tooltip: {
-            displayColors: false,
-            padding: 6,
-            callbacks: {
-              title: () => '',
-            },
-          },
-        },
-        scales: {
-          x: {
-            display: false,
-          },
-          y: {
-            display: false,
-          },
+          legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
+          tooltip: { callbacks: { label: (item) => `${item.dataset.label}: ${pesos(item.parsed.y)}` } },
         },
       },
     });
   }
 
-  const table_sparkline_1_data = [25, 66, 41, 89, 63, 25, 44, 12, 36, 9, 54];
-  const table_sparkline_2_data = [12, 56, 21, 39, 73, 45, 64, 52, 36, 59, 44];
-  const table_sparkline_3_data = [15, 46, 21, 59, 33, 15, 34, 42, 56, 19, 64];
-  const table_sparkline_4_data = [30, 56, 31, 69, 43, 35, 24, 32, 46, 29, 64];
-  const table_sparkline_5_data = [20, 76, 51, 79, 53, 35, 54, 22, 36, 49, 64];
-  const table_sparkline_6_data = [5, 36, 11, 69, 23, 15, 14, 42, 26, 19, 44];
-  const table_sparkline_7_data = [12, 56, 21, 39, 73, 45, 64, 52, 36, 59, 74];
-
-  createSparklineChart('#table-sparkline-1', table_sparkline_1_data);
-  createSparklineChart('#table-sparkline-2', table_sparkline_2_data);
-  createSparklineChart('#table-sparkline-3', table_sparkline_3_data);
-  createSparklineChart('#table-sparkline-4', table_sparkline_4_data);
-  createSparklineChart('#table-sparkline-5', table_sparkline_5_data);
-  createSparklineChart('#table-sparkline-6', table_sparkline_6_data);
-  createSparklineChart('#table-sparkline-7', table_sparkline_7_data);
+  // Mini líneas (sparklines) como en la tabla de AdminLTE: unidades vendidas por día.
+  Object.entries(datos.sparklines).forEach(([id, serie]) => {
+    const lienzo = document.getElementById(id);
+    if (!lienzo) {
+      return;
+    }
+    new Chart(lienzo, {
+      type: 'line',
+      data: {
+        labels: datos.etiquetas,
+        datasets: [{
+          data: serie, borderColor: azul, backgroundColor: alpha(azul, 0.15), fill: true,
+          borderWidth: 2, tension: 0.4, pointRadius: 0, pointHoverRadius: 3,
+        }],
+      },
+      options: {
+        maintainAspectRatio: false,
+        animation: false,
+        layout: { padding: { top: 2, bottom: 2 } },
+        plugins: {
+          legend: { display: false },
+          tooltip: { displayColors: false, callbacks: { label: (item) => Number(item.parsed.y).toLocaleString('es-AR') + ' vendidas' } },
+        },
+        scales: { x: { display: false }, y: { display: false, min: 0 } },
+      },
+    });
+  });
+})();
 </script>
+{% endif %}
 {% endblock %}

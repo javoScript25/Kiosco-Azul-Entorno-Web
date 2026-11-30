@@ -177,8 +177,20 @@ class PagoEntrada(serializers.Serializer):
 class VentaEntrada(serializers.Serializer):
     lineas = LineaVentaEntrada(many=True, allow_empty=False,
                                error_messages={"empty": "La venta no tiene productos."})
-    pagos = PagoEntrada(many=True, allow_empty=False,
+    pagos = PagoEntrada(many=True, allow_empty=False, required=False, default=list,
                         error_messages={"empty": "Indicá con qué paga el cliente."})
+    # Suspender: guarda la venta en espera sin cobrar. id_suspendida: la venta que se retoma.
+    suspender = serializers.BooleanField(required=False, default=False)
+    id_suspendida = serializers.IntegerField(required=False, allow_null=True, default=None)
+
+    def validate(self, datos):
+        if not datos["suspender"] and not datos["pagos"]:
+            raise serializers.ValidationError({"pagos": "Indicá con qué paga el cliente."})
+        return datos
+
+
+class VentaEstadoEntrada(serializers.Serializer):
+    estado = serializers.ChoiceField(choices=[("CANCELADA", "Cancelada")])
 
 
 class DetalleVentaSerializer(serializers.ModelSerializer):
@@ -229,6 +241,8 @@ class MovimientoCajaSerializer(serializers.ModelSerializer):
 
 class ArqueoEntrada(serializers.Serializer):
     tipo = serializers.ChoiceField(choices=ArqueoCaja.Tipo.choices)
+    # Solo para el CIERRE: se vuelve a pedir la contraseña (pedido de la cátedra).
+    password = serializers.CharField(required=False, allow_blank=True, write_only=True, trim_whitespace=False)
     efectivo_contado = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0)
 
 
@@ -243,3 +257,23 @@ class ArqueoSerializer(serializers.ModelSerializer):
 
     def get_diferencia(self, a):
         return f"{a.diferencia:.2f}"
+
+
+class ClaveEntrada(serializers.Serializer):
+    password = serializers.CharField(trim_whitespace=False)
+
+
+class TransferenciaSerializer(serializers.ModelSerializer):
+    """Pago por transferencia para la pantalla de confirmación (3.3)."""
+
+    id_venta = serializers.IntegerField(source="venta.pk", read_only=True)
+    total_venta = serializers.DecimalField(source="venta.total", max_digits=12, decimal_places=2, read_only=True)
+    vendio = serializers.CharField(source="venta.usuario.username", read_only=True)
+
+    class Meta:
+        model = Pago
+        fields = ("id_pago", "id_venta", "total_venta", "vendio", "monto", "referencia", "estado", "fecha_hora")
+
+
+class TransferenciaEntrada(serializers.Serializer):
+    estado = serializers.ChoiceField(choices=[("CONFIRMADO", "Confirmado"), ("RECHAZADO", "Rechazado")])

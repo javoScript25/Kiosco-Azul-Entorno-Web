@@ -109,3 +109,22 @@ def registrar_venta(*, usuario, lineas, pagos):
         )
     vuelto = efectivo_entregado - max(efectivo_aplicado, Decimal("0"))
     return venta, vuelto
+
+
+@transaction.atomic
+def resolver_transferencia(*, id_pago, estado):
+    """3.3 Confirmar pago por transferencia (RN-06).
+
+    Solo un pago PENDIENTE puede pasar a CONFIRMADO (se verificó el comprobante) o a
+    RECHAZADO (la plata no llegó). Una vez resuelto ya no cambia.
+    """
+    if estado not in (Pago.Estado.CONFIRMADO, Pago.Estado.RECHAZADO):
+        raise ValidationError("El estado tiene que ser CONFIRMADO o RECHAZADO.")
+    pago = Pago.objects.select_for_update().select_related("medio_pago", "venta").filter(pk=id_pago).first()
+    if pago is None:
+        raise ValidationError("El pago no existe.")
+    if pago.estado != Pago.Estado.PENDIENTE:
+        raise ValidationError(f"Ese pago ya está {pago.get_estado_display().lower()}: no se puede cambiar.")
+    pago.estado = estado
+    pago.save(update_fields=["estado"])
+    return pago
