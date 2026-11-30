@@ -4,7 +4,8 @@ Sistema web para un kiosco de barrio: catálogo de productos y categorías, regi
 caja (apertura, movimientos, transferencias, arqueo y cierre), inventario y reportes con gráficos.
 
 **Grupo 4 · Comisión 2C · Práctica Profesional II · Instituto Superior del Milagro N.º 8207 · 2026**
-Cristian Javier Arias Cruz (Scrum Master) · Emiliano López (Product Owner) · Lautaro Naranjo (Developer)
+
+Integrantes: Cristian Javier Arias Cruz (Scrum Master) · Emiliano López (Product Owner) · Lautaro Naranjo (Developer)
 
 Repositorio: <https://github.com/javoScript25/Kiosco-Azul-Entorno-Web>
 
